@@ -88,9 +88,9 @@ impl Root {
                 let member = self.stores.members.get(guild_id, uid)?;
                 let user = self.stores.users.get(&uid)?;
                 let display = member
-                    .nick
-                    .as_deref()
+                    .shown_nick()
                     .filter(|s| !s.is_empty())
+                    .or_else(|| dc_state::aliases::name_of(uid))
                     .unwrap_or(&user.username)
                     .to_owned();
                 Some(GuildFriendRow {

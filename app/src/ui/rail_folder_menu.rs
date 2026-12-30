@@ -4,8 +4,8 @@
 //! item hides it) and is built from the module.
 
 use super::{Root, color, editor_style, icon, modal};
-use crate::parity::Parity as _;
 use crate::editor::{Editor, EditorEvent};
+use crate::parity::Parity as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Point, SharedString, Subscription, Window, anchored, canvas, deferred,

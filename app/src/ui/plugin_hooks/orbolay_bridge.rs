@@ -209,7 +209,7 @@ impl Root {
             self.stores
                 .members
                 .get(guild, user.id)
-                .and_then(|member| member.nick.clone())
+                .and_then(|member| member.shown_nick().map(str::to_owned))
         };
         nick.or_else(|| Some(user.display_name().to_owned()))
             .filter(|name| !name.is_empty())

@@ -6105,6 +6105,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         let _ = updates.send(Update::Image { key, bytes });
                         return;
                     }
+                    // Not in the pinned client: a picture chosen on this computer in EditUsers, read from its file.
+                    if let Some(bytes) = crate::plugins::edit_users::picture_bytes(&url) {
+                        crate::latency::image_bytes(&key, crate::latency::Source::Inline);
+                        let _ = updates.send(Update::Image { key, bytes });
+                        return;
+                    }
                     // A Shop or CDN picture kept on disk is drawn at once; a stale one is fetched again behind it.
                     let shop_box = shop_art_box(&key);
                     let cache_raw =

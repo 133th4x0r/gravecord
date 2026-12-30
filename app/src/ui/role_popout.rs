@@ -52,8 +52,7 @@ pub(super) fn with_role(members: &[Member], guild: Id, role: Id) -> Vec<&Member>
 
 fn sort_name(member: &Member) -> &str {
     member
-        .nick
-        .as_deref()
+        .shown_nick()
         .unwrap_or_else(|| member.user.display_name())
 }
 
@@ -207,8 +206,8 @@ impl Root {
             .get(user.id, Some(guild))
             .map_or("offline", |presence| presence.status.as_str());
         let name = member
-            .nick
-            .clone()
+            .shown_nick()
+            .map(str::to_owned)
             .unwrap_or_else(|| user.display_name().to_owned());
         let tint = self
             .stores

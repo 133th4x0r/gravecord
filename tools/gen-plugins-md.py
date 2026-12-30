@@ -29,7 +29,7 @@ RENAMED = {
     'LimitMiddleClickPaste': 'MiddleClickTweaks',
 }
 # Plugins upstream added after the checkout of 2026-11-14 that are here.
-NEWER = ['FlattenCopyServerInfo', 'FolderNotificationSettings']
+NEWER = ['EditUsers', 'FlattenCopyServerInfo', 'FolderNotificationSettings']
 # Plugins removed upstream since the backup, with the commit that says why.
 REMOVED = {
     'BetterNotesBox': 'removed from Equicord (last seen in dbca8ef2); the private note box is the client\'s own here.',
@@ -397,6 +397,7 @@ PORTED = {
     'ViewRaw': 'plugins/view_raw.rs + plugin_hooks/view_raw.rs + hover_bar.rs + menu.rs + context_menu.rs + ui.rs: adds a modal raw-JSON inspector and copy actions for messages (`clickMethod`, `messageContextMenu`), channels, DMs, and servers (`sortKeys`, `stripSensitiveData`).',
     'CustomUserColors': 'plugins/custom_user_colors.rs + plugin_hooks/custom_user_colors.rs + ui.rs + home.rs + group_manage.rs + context_menu.rs: stores per-user/group hex colors (`plugin-custom-user-colors`) with a Set Color dialog and applies them in chat, member list, replies (`colorInServers`), and DM sidebars (`dmList`), yielding to active `IrcColors`.',
     'DuplicateCategory': 'plugin_hooks/duplicate_category.rs + context_menu.rs + ui.rs: adds Duplicate Category to category context menus and opens a prefilled Create Category modal with optional permission overwrite cloning.',
+    'EditUsers': "plugins/edit_users.rs + plugin_hooks/edit_users.rs + dc-state aliases.rs: Edit User in a person's menu and in their profile's menu opens the dialog with the tabs Display Name, Avatar, Banner and Profile. The name goes through `User::display_name` and `Member::shown_nick`, the avatar through `avatar_source`, the banner through `profile_art.rs`, the colours, pronouns and message tag through the places that read them, each with the original's rules for a server's own nickname, avatar and banner; for one person they go before UserPFP, USRBG, IrcColors and CustomUserColors, and a friend nickname stays the name in DMs. A picture of the computer (PNG, JPEG, GIF, WebP, up to 10 MB) is copied into the app's data folder. An import of a backup brings the edits of people who have none here. Searching still finds people by their own names. GAP: the cosmetics of the Profile tab (decoration, effect, nameplate, frame; an import keeps them unread), AVIF pictures and the image backup of the card.",
     'FindReply': 'plugin_hooks/find_reply.rs + hover_bar.rs + menu.rs + ui.rs: adds a Find Reply hover button (`hideButtonIfNoReply`) and menu entry that scans channel messages (`includePings`, `includeAuthor`), jumps to replies, and opens a composer reply navigator bar.',
     'HideChatButtons': 'plugin_hooks/hide_chat_buttons.rs + ui.rs: collapses composer right-side accessory buttons behind a toggle button (`open` default state and `color` danger tint).',
     'MessageLatency': 'dc-state `Message::nonce` + plugins/message_latency.rs + plugin_hooks/message_latency.rs + message_header.rs: compares message snowflake and nonce timestamps (`latency`, `detectDiscordKotlin`, `showMillis`, `ignoreSelf`) to render signal bars and latency tooltips in message headers.',
@@ -775,6 +776,7 @@ TESTS = {
     'ViewRaw': '`plugins::view_raw::tests` (2), `plugin_hooks::view_raw::tests` (1)',
     'CustomUserColors': '`plugins::custom_user_colors::tests` (1), `plugin_hooks::custom_user_colors::tests` (1)',
     'DuplicateCategory': '`plugin_hooks::duplicate_category::tests` (1)',
+    'EditUsers': '`plugins::edit_users::tests` (6), `dc_state::aliases::tests` (1), `plugin_hooks::edit_users::tests` (2), `edit_user_changes_how_a_person_is_shown`',
     'FindReply': '`plugin_hooks::find_reply::tests` (1)',
     'HideChatButtons': '`plugin_hooks::hide_chat_buttons::tests` (1)',
     'MessageLatency': '`plugins::message_latency::tests` (2), `plugin_hooks::message_latency::tests` (1)',

@@ -2215,7 +2215,7 @@ impl Root {
             let user = self.voice_user_identity(scope, member);
             let display_name = scope
                 .and_then(|id| self.stores.members.get(id, member))
-                .and_then(|m| m.nick.clone())
+                .and_then(|m| m.shown_nick().map(str::to_owned))
                 .unwrap_or_else(|| user.display_name().to_owned());
             let (key, url) = self.guild_avatar_source_in(&user, scope);
             let avatar = self.images.get(&key).cloned();
@@ -2346,7 +2346,7 @@ impl Root {
         members.sort_by_cached_key(|state| {
             let name = scope
                 .and_then(|id| self.stores.members.get(id, state.user_id))
-                .and_then(|member| member.nick.clone())
+                .and_then(|member| member.shown_nick().map(str::to_owned))
                 .unwrap_or_else(|| {
                     let display = self
                         .voice_user_identity(scope, state.user_id)
@@ -2496,7 +2496,9 @@ impl Root {
                         scope,
                         super::plugin_hooks::show_me_your_name::Place::VoiceChannels,
                     )
-                    .or_else(|| member_info.and_then(|member| member.nick.clone()))
+                    .or_else(|| {
+                        member_info.and_then(|member| member.shown_nick().map(str::to_owned))
+                    })
                     .unwrap_or_else(|| user.display_name().to_owned());
                 let voice_name = if voice_name.is_empty() {
                     "...".to_owned()

@@ -2122,7 +2122,7 @@ impl Root {
         if wants_users {
             if let Some(guild) = guild {
                 for member in self.stores.members.of(guild.id) {
-                    out.push(self.user_entity(&member.user, member.nick.as_deref()));
+                    out.push(self.user_entity(&member.user, member.shown_nick()));
                 }
             }
             if out.is_empty() {

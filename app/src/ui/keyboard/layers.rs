@@ -867,7 +867,10 @@ pub(in crate::ui) fn outside_both<E: InteractiveElement>(
     cx: &mut Context<Root>,
 ) -> E {
     element.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-        if beside.get().is_some_and(|submenu| submenu.contains(&event.position)) {
+        if beside
+            .get()
+            .is_some_and(|submenu| submenu.contains(&event.position))
+        {
             return;
         }
         if this.press_outside_at(layer, event.position, cx) == Outside::Trapped

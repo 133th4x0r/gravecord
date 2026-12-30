@@ -626,7 +626,7 @@ impl Root {
                 {
                     continue;
                 }
-                out.push((member.user.clone(), member.nick.clone()));
+                out.push((member.user.clone(), member.shown_nick().map(str::to_owned)));
             }
         } else if let Some(dm) = channel_id.and_then(|id| {
             self.stores

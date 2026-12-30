@@ -177,7 +177,7 @@ impl Root {
                         .stores
                         .members
                         .get(current.guild_id, uid)
-                        .and_then(|m| m.nick.as_deref())
+                        .and_then(|m| m.shown_nick())
                         .unwrap_or_else(|| user.display_name())
                         .to_owned();
                     let (av_key, av_url) = avatar_source(&user);

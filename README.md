@@ -255,12 +255,12 @@ authors and to everyone who contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 341 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 342 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 341 ported plugins</b></summary>
+<summary><b>The 342 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -347,6 +347,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | DragFavoriteEmotes | Equicord | PWall | Drag favorite emojis inside the Favorites category of the emoji picker to reorder them. |
 | Dragify | Equicord | justjxke | Drop users, channels, DMs, or servers into chat to insert mentions or invites. |
 | DuplicateCategory | Equicord | lethied | Duplicates a channel category along with optional permission overwrites from its context menu. |
+| EditUsers | Vencord | Ven | Changes the name, name color, avatar, banner, pronouns and message tag of anyone, only for you. |
 | EquibopStreamFixes | Equicord | creations | Unlocks Go Live quality and resolution caps, forces configured encoder sizes/fps, and raises bitrates and keyframe intervals. |
 | EquicordToolbox | Equicord | V, AutumnVN | Adds a header toolbox button with quick actions and live plugin toggles. |
 | Equissant † | Equicord | SomeAspy, thororen | Plays a croissant sound every N clicks inside the window. |

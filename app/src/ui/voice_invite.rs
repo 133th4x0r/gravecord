@@ -202,7 +202,7 @@ impl Root {
                         ..User::default()
                     });
                 let name = member
-                    .and_then(|member| member.nick.clone())
+                    .and_then(|member| member.shown_nick().map(str::to_owned))
                     .unwrap_or_else(|| user.display_name().to_owned());
                 VoicePerson {
                     user,

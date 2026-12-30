@@ -479,6 +479,8 @@ pub(super) enum Act {
     /// Not in the pinned client: FlattenCopyServerInfo's rows (`plugin_hooks/flatten_copy_server_info.rs`).
     PluginCopyServerIcon,
     PluginCopyServerBanner,
+    /// Not in the pinned client: EditUsers' row (`plugin_hooks/edit_users.rs`).
+    PluginEditUser,
     /// Not in the pinned client: GreetStickerPicker's rows: Message mode (true) or Greet, and a sticker by its place
     /// (`plugin_hooks/greet_sticker_picker.rs`).
     PluginGreetMode(bool),
@@ -697,7 +699,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 284] = [
+    pub(super) const ALL: [Act; 285] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -857,6 +859,7 @@ impl Act {
         Act::PluginApplyNewGuildSettings,
         Act::PluginCopyServerIcon,
         Act::PluginCopyServerBanner,
+        Act::PluginEditUser,
         Act::PluginGreetMode(false),
         Act::PluginGreetSticker(0),
         Act::PluginStatusBypass,
@@ -1141,6 +1144,7 @@ impl Act {
             Act::PluginApplyNewGuildSettings => 151,
             Act::PluginCopyServerIcon => 282,
             Act::PluginCopyServerBanner => 283,
+            Act::PluginEditUser => 284,
             Act::PluginGreetMode(_) => 152,
             Act::PluginGreetSticker(_) => 153,
             Act::PluginStatusBypass => 154,
@@ -1356,6 +1360,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginApplyNewGuildSettings
         | Act::PluginCopyServerIcon
         | Act::PluginCopyServerBanner
+        | Act::PluginEditUser
         | Act::PluginGreetMode(_)
         | Act::PluginGreetSticker(_)
         | Act::PluginStatusBypass
@@ -7047,6 +7052,8 @@ impl Root {
         let items = self.with_bypass_status_row(items, target);
         // Not in the pinned client: UserPFP's Set Avatar, last (`plugin_hooks/userpfp.rs`).
         let items = self.with_userpfp_row(items, target);
+        // Not in the pinned client: EditUsers' Edit User, last (`plugin_hooks/edit_users.rs`).
+        let items = self.with_edit_user_row(items, target);
         // Not in the pinned client: PermissionsViewer's View Permissions (`plugin_hooks/permissions_viewer.rs`).
         let items = self.with_permissions_viewer_row(items, target);
         // Not in the pinned client: MessageLogger's Clear Message Log (`plugin_hooks/message_logger.rs`).
@@ -7455,6 +7462,8 @@ impl Root {
             (Act::PluginStatusBypass, target) => self.bypass_status_toggle(target, cx),
             // Not in the pinned client: UserPFP (`plugin_hooks/userpfp.rs`).
             (Act::PluginSetAvatar, Target::User { user, .. }) => self.userpfp_open(user, cx),
+            // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`).
+            (Act::PluginEditUser, Target::User { user, .. }) => self.edit_user_open(user, cx),
             // Not in the pinned client: GlobalBadges (`plugin_hooks/global_badges.rs`).
             (Act::PluginCopyBadgeName, Target::PluginBadge) => self.global_badge_copy(false, cx),
             // Not in the pinned client: Decor (`plugin_hooks/decor.rs`).
@@ -8125,7 +8134,7 @@ impl Root {
                     .stores
                     .members
                     .get(guild, user)
-                    .and_then(|m| m.nick.clone());
+                    .and_then(|m| m.shown_nick().map(str::to_owned));
                 self.open_transfer_ownership_modal(guild, target_user, nick, cx);
             }
             (Act::ViewBadgeDetails, Target::BadgeCustomization { badge_id }) => {

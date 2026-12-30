@@ -419,7 +419,7 @@ impl Root {
         let in_guild = guild_id.is_some();
         let nick = guild_id
             .and_then(|g| self.stores.members.get(g, user.id))
-            .and_then(|m| m.nick.as_deref());
+            .and_then(|m| m.shown_nick());
         let friend = self.stores.friend_nickname(user.id);
         let custom = custom_nickname(user.id);
         let streamer_mode = self.pref_on("streamer_mode", false);

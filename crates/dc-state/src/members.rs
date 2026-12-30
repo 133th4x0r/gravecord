@@ -134,6 +134,13 @@ impl Member {
         })
     }
 
+    /// The nickname to show, `None` also where a name of this client alone stands in for it ([`crate::aliases`]).
+    pub fn shown_nick(&self) -> Option<&str> {
+        self.nick
+            .as_deref()
+            .filter(|_| !crate::aliases::hides_nick(self.user.id))
+    }
+
     /// `GUILD_MEMBER_AVATAR`, module 486020. No override means use the user's global avatar.
     pub fn avatar_url(&self, guild: Id) -> Option<String> {
         let hash = self.avatar.as_ref()?;

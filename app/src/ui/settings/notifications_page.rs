@@ -287,7 +287,7 @@ impl Root {
                 self.stores
                     .members
                     .get(guild, author)
-                    .and_then(|member| member.nick.clone())
+                    .and_then(|member| member.shown_nick().map(str::to_owned))
             });
             nick.or_else(|| {
                 dc_state::User::from_value(&message["author"])

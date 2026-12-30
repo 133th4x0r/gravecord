@@ -8264,6 +8264,10 @@ impl Root {
             let member = self.stores.members.get(guild.id, user)?;
             guild.role_color(&member.roles)
         });
+        // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`), IrcColors and CustomUserColors.
+        if let Some(edited) = crate::plugins::edit_users::name_color(user, role_color.is_some()) {
+            return Some(gpui::rgb(edited));
+        }
         if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
             return Some(gpui::rgb(irc));
         }
@@ -8371,7 +8375,7 @@ impl Root {
         .into_any_element()
     }
 
-    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour IrcColors or
+    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour EditUsers, IrcColors or
     /// CustomUserColors gives the person takes the gradient's place (the latter's `wrapMessageColorProps` keeps
     /// `primaryColor` alone).
     fn name_gradient_of(&self, user: &User, member_list: bool) -> Option<dc_state::RoleColors> {
@@ -8393,7 +8397,8 @@ impl Root {
             let member = self.stores.members.get(guild.id, user)?;
             guild.role_color(&member.roles)
         });
-        let taken = self.irc_color_for(user, role_color, member_list).is_some()
+        let taken = crate::plugins::edit_users::name_color(user, role_color.is_some()).is_some()
+            || self.irc_color_for(user, role_color, member_list).is_some()
             || plugin_hooks::custom_user_colors::chat_color_rgb(user, guild.is_some()).is_some();
         (!taken).then_some(colors)
     }
@@ -8482,7 +8487,7 @@ impl Root {
         }
         self.guild_by_id(guild_id)
             .and_then(|guild| self.stores.members.get(guild.id, user.id))
-            .and_then(|member| member.nick.clone())
+            .and_then(|member| member.shown_nick().map(str::to_owned))
             .unwrap_or_else(|| self.concealed_display_name(user).0)
     }
 
@@ -22419,10 +22424,12 @@ fn image_format(key: &str, bytes: &[u8]) -> ImageFormat {
 }
 
 fn avatar_source(user: &User) -> (String, String) {
-    // Not in the pinned client: UserPFP's avatar (`plugin_hooks/userpfp.rs`).
-    if let Some(url) = plugin_hooks::userpfp_avatar(user, false) {
-        return (format!("userpfp:{url}"), url);
-    }
+    // Not in the pinned client: EditUsers' and UserPFP's avatars (`plugin_hooks/edit_users.rs`).
+    plugin_hooks::edit_users::custom_avatar(user, false).unwrap_or_else(|| own_avatar_source(user))
+}
+
+/// `avatar_source` of the avatar the account itself has.
+fn own_avatar_source(user: &User) -> (String, String) {
     match &user.avatar {
         // Clyde's local notices: the bot's own image, a client asset (`/assets/9380e4b5bd8d267c.png` in the row of
         // design/dom/failed-message/clyde-notice-darker-cozy.json).
@@ -22455,6 +22462,10 @@ const MEMBER_ROW_SIDE: u32 = 128;
 /// `avatar_source` for a picture whose file side is `side` (module 486020 `kr(size * devicePixelRatio)`): the rows'
 /// file up to its side, a file of its own above it.
 fn avatar_source_at(user: &User, side: u32) -> (String, String) {
+    // Not in the pinned client: a chosen avatar has one file for every side (`plugin_hooks/edit_users.rs`).
+    if let Some(custom) = plugin_hooks::edit_users::custom_avatar(user, false) {
+        return custom;
+    }
     match &user.avatar {
         Some(hash) if side > AVATAR_ROW_SIDE && !(user.bot && user.id == 1 && hash == "clyde") => (
             format!("avatar:{}:{hash}@{side}", user.id),
@@ -23097,6 +23108,7 @@ impl Render for Root {
                         || plugin_hooks::view_raw::close()
                         || plugin_hooks::custom_user_colors::close()
                         || plugin_hooks::duplicate_category::close()
+                        || plugin_hooks::edit_users::close()
                         || plugin_hooks::find_reply::close()
                         || plugin_hooks::in_role::close()
                         || plugin_hooks::ghosted::close_modal()
@@ -25054,6 +25066,8 @@ impl Render for Root {
             .children(self.voice_channel_log_dialog(cx))
             .children(self.custom_user_colors_dialog(cx))
             .children(self.duplicate_category_dialog(cx))
+            // Not in the pinned client: EditUsers' dialog (`plugin_hooks/edit_users.rs`).
+            .children(self.edit_user_dialog(window, cx))
             // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
             .children(self.quoter_dialog(window, cx))
             // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).

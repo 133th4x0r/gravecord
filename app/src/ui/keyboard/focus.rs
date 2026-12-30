@@ -585,6 +585,8 @@ impl Root {
         super::super::plugin_hooks::message_logger_enhanced_view_open(),
         // PasscodeLock's dialog has no field: its digits must not reach the composer behind it.
         self.passcode_dialog_open(),
+        // A tab of EditUsers' dialog takes the focused field away: what is typed then must not reach the composer.
+        super::super::plugin_hooks::edit_users::is_open(),
     ]);
 
     /// Dialogs and menus: what a key goes to before the global table.

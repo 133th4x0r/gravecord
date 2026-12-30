@@ -1403,7 +1403,7 @@ impl Root {
             .stores
             .members
             .get(guild, user)
-            .and_then(|member| member.nick.clone())
+            .and_then(|member| member.shown_nick().map(str::to_owned))
             .unwrap_or_else(|| known.display_name().to_owned());
         let is_streaming_activity = self
             .voice_activities_of(user, guild)

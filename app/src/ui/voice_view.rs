@@ -1604,7 +1604,7 @@ impl Root {
     fn call_member_name(&self, guild: Option<Id>, user: &User) -> String {
         guild
             .and_then(|g| self.stores.members.get(g, user.id))
-            .and_then(|member| member.nick.clone())
+            .and_then(|member| member.shown_nick().map(str::to_owned))
             .unwrap_or_else(|| user.display_name().to_owned())
     }
 

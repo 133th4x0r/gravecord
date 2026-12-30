@@ -3996,7 +3996,7 @@ impl Root {
                 .stores
                 .members
                 .get(guild, state.user_id)
-                .and_then(|member| member.nick.clone());
+                .and_then(|member| member.shown_nick().map(str::to_owned));
             let name = nick.unwrap_or_else(|| user.display_name().to_owned());
             self.overlay
                 .connected

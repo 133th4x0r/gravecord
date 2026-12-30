@@ -115,7 +115,7 @@ impl Root {
             }
             let nick = guild
                 .and_then(|guild| self.stores.members.get(guild, user))
-                .and_then(|member| member.nick.clone());
+                .and_then(|member| member.shown_nick().map(str::to_owned));
             nick.or_else(|| {
                 self.stores
                     .users

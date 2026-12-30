@@ -302,7 +302,7 @@ impl Root {
                 .stores
                 .members
                 .get(origin, user)
-                .and_then(|member| member.nick.clone());
+                .and_then(|member| member.shown_nick().map(str::to_owned));
             (
                 "view-server-profile",
                 dc_intl::t("DisZzB"),
@@ -570,6 +570,8 @@ impl Root {
                         .into_any_element(),
                     );
                 }
+                // Not in the pinned client: EditUsers' row at the end (`plugin_hooks/edit_users.rs`).
+                rows.extend(self.edit_user_profile_row(user, cx));
                 (menu.anchor, rows)
             }
         };

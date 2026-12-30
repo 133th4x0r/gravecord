@@ -76,6 +76,7 @@ pub(crate) mod decode_base64;
 pub(crate) mod discord_dev_banner;
 pub(crate) mod drag_favorite_emotes;
 pub(crate) mod dragify;
+pub(crate) mod edit_users;
 pub(crate) mod equi_tweaks;
 pub(crate) mod export_messages;
 pub(crate) mod fake_profile_themes;
@@ -289,9 +290,10 @@ fn current_cached() -> Arc<CachedPlugins> {
 
 /// Plugins that change a setting of a library crate rather than a place in the app set it here, at start and after
 /// every change: DontRoundMyTimestamps (Vencord `src/plugins/dontRoundMyTimestamps`) is
-/// `moment.relativeTimeRounding(Math.floor)` while on, `Math.round` while off.
+/// `moment.relativeTimeRounding(Math.floor)` while on, `Math.round` while off. EditUsers gives `dc_state` its names.
 fn sync_globals(state: &State) {
     dc_intl::set_round_down(!bypassed() && state.is_on("DontRoundMyTimestamps"));
+    edit_users::sync(!bypassed() && state.is_on(edit_users::ID));
 }
 
 /// The reference mode of the plugins-off check (`cargo xtask plugins-off`): with `GRAVECORD_PLUGINS_BYPASS=1` a

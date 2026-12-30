@@ -1,12 +1,14 @@
 //! What a click on a row does besides opening it: the mute row of a context menu mutes by itself, and the middle
 //! button opens a channel, conversation or server in a tab behind the open one, and the links and pictures of a message.
-//! The submenus of a folder's menu take their clicks.
+//! The submenus of a folder's menu take their clicks, and so does the dialog of EditUsers.
 
-use crate::net::request_channel;
+use crate::net::{Request, RequestQueue, request_channel};
 use crate::ui::Root;
 use crate::ui::context_menu::Target;
 use dc_state::Id;
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Entity, Focusable, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+};
 use serde_json::json;
 
 const ME: Id = 1;
@@ -17,12 +19,19 @@ const SECOND: Id = 102;
 const DM: Id = 200;
 
 fn run(test: impl FnOnce(&Entity<Root>, &mut VisualTestContext) + Send + 'static) {
+    run_with_requests(|root, cx, _| test(root, cx));
+}
+
+/// [`run`], with what the app asks its connection for.
+fn run_with_requests(
+    test: impl FnOnce(&Entity<Root>, &mut VisualTestContext, &mut RequestQueue) + Send + 'static,
+) {
     std::thread::Builder::new()
         .stack_size(128 << 20)
         .spawn(move || {
             let mut app = TestAppContext::single();
             crate::ui::motion::force_reduced(Some(true));
-            let (requests, _queue) = request_channel();
+            let (requests, mut queue) = request_channel();
             let (updates, _) = tokio::sync::mpsc::unbounded_channel();
             let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
             let guild = |id: Id| {
@@ -55,7 +64,7 @@ fn run(test: impl FnOnce(&Entity<Root>, &mut VisualTestContext) + Send + 'static
                 cx.notify();
             });
             cx.run_until_parked();
-            test(&root, cx);
+            test(&root, cx, &mut queue);
         })
         .unwrap()
         .join()
@@ -303,5 +312,92 @@ fn a_folder_menu_changes_the_notifications_of_its_servers() {
             let menu = root.rail_folders.menu.expect("the menu stays");
             assert_eq!(menu.folder, folder);
         });
+    });
+}
+
+#[test]
+fn edit_user_changes_how_a_person_is_shown() {
+    // Someone no other test has, for the edits are the whole process's.
+    const PERSON: Id = 910_077;
+    const AVATAR: &str = "https://example.org/ann.png";
+    run_with_requests(|root, cx, queue| {
+        crate::plugins::update_on_this_thread(|state| {
+            state.master = true;
+            state.set_enabled("EditUsers", true);
+        });
+        root.update(cx, |root, _| {
+            root.stores.dispatch(
+                "GUILD_MEMBER_ADD",
+                &json!({"guild_id": GUILD.to_string(), "nick": "Annie", "roles": [],
+                    "user": {"id": PERSON.to_string(), "username": "ann", "global_name": "Ann"}}),
+            );
+        });
+        let person = |root: &Root| root.stores.users.get(&PERSON).expect("a person").clone();
+        let shown = |cx: &mut VisualTestContext| {
+            root.read_with(cx, |root, _| {
+                let person = person(root);
+                (
+                    root.guild_display_name(&person),
+                    root.guild_author_color_opt_in(Some(GUILD), PERSON, false),
+                    super::avatar_source(&person).1,
+                )
+            })
+        };
+        let open = |cx: &mut VisualTestContext| {
+            let target = Target::User {
+                user: PERSON,
+                guild: Some(GUILD),
+            };
+            mute(root, cx, target, "Edit User");
+        };
+        let click = |cx: &mut VisualTestContext, id: &str| {
+            let at = middle_of(drawn(root, cx, id));
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let before = shown(cx);
+        assert_eq!((before.0.as_str(), before.1), ("Annie", None));
+        root.update_in(cx, |root, window, cx| {
+            root.focus_composer(window, cx);
+            assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.run_until_parked();
+
+        open(cx);
+        while queue.try_recv().is_some() {}
+        cx.simulate_input("Boss");
+        click(cx, "edit-user-tab-avatar");
+        // The field that had the focus is gone; the message box behind the dialog takes nothing.
+        cx.simulate_input("typed");
+        cx.run_until_parked();
+        let behind = root.read_with(cx, |root, cx| root.composer.read(cx).text().to_owned());
+        assert_eq!(behind, "");
+        click(cx, "edit-user-avatar-url");
+        cx.simulate_input("example.org");
+        cx.simulate_keystrokes("enter");
+        drawn(root, cx, "edit-user-error");
+        assert_eq!(shown(cx), before, "a wrong address is not kept");
+
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(AVATAR);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let after = shown(cx);
+        assert_eq!((after.0.as_str(), after.2.as_str()), ("Boss", AVATAR));
+        while let Some(request) = queue.try_recv() {
+            assert!(
+                matches!(request, Request::Image { .. }),
+                "only pictures are asked for"
+            );
+        }
+
+        // What was chosen is in the fields again, and Reset All gives everything back once it is saved.
+        open(cx);
+        click(cx, "edit-user-tab-avatar");
+        drawn(root, cx, "edit-user-avatar-url");
+        root.update(cx, |root, cx| root.edit_user_reset(cx));
+        assert_eq!(shown(cx), after);
+        root.update(cx, |root, cx| root.edit_user_save(cx));
+        assert_eq!(shown(cx), before);
     });
 }

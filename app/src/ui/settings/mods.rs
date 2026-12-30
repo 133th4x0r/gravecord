@@ -408,6 +408,13 @@ fn report_lines(report: &Report) -> Vec<String> {
     {
         lines.push(count("plugins.imported-icons", icons.len()));
     }
+    if let Some(users) = report
+        .edited_users
+        .as_ref()
+        .and_then(|users| users.as_object())
+    {
+        lines.push(count("plugins.imported-edits", users.len()));
+    }
     for skipped in &report.skipped {
         lines.push(dc_intl::msg!("plugins.imported-skipped", name = skipped));
     }
@@ -433,6 +440,7 @@ fn import_file(path: &std::path::Path) -> Result<Report, String> {
         voice_totals,
         pinned_categories,
         folder_icons,
+        edited_users,
         ..
     }) = &outcome
     {
@@ -444,6 +452,9 @@ fn import_file(path: &std::path::Path) -> Result<Report, String> {
         }
         if let Some(icons) = folder_icons {
             crate::ui::plugin_hooks::import_folder_icons(icons);
+        }
+        if let Some(users) = edited_users {
+            plugins::edit_users::import(users);
         }
     }
     outcome
@@ -2733,6 +2744,7 @@ mod tests {
             voice_totals: Some(serde_json::json!({"7": 1, "8": 2})),
             pinned_categories: Some(serde_json::json!({"11": [{}, {}], "12": [{}]})),
             folder_icons: Some(serde_json::json!({"31": {}})),
+            edited_users: Some(serde_json::json!({"7": {}, "8": {}})),
         };
         assert_eq!(
             report_lines(&report),
@@ -2743,6 +2755,7 @@ mod tests {
                 "VoiceStats: voice time with 2 people.",
                 "PinDMs: 3 categories.",
                 "CustomFolderIcons: the icons of 1 folder.",
+                "EditUsers: 2 people.",
                 "Not imported: Quick CSS and themes.",
             ]
         );

@@ -79,7 +79,7 @@ fn forum_post_notice(stores: &dc_state::Stores, thread: &Value) -> Option<Notice
     let name = stores
         .members
         .get(guild.id, owner)
-        .and_then(|member| member.nick.clone())
+        .and_then(|member| member.shown_nick().map(str::to_owned))
         .unwrap_or_else(|| user.display_name().to_owned());
     let title = dc_intl::format(
         "2IGVl5",
@@ -416,7 +416,7 @@ impl Root {
                     .find(|user| user["id"].as_str() == Some(id.to_string().as_str()));
                 let nick = guild
                     .and_then(|guild| self.stores.members.get(guild, *id))
-                    .and_then(|member| member.nick.clone())
+                    .and_then(|member| member.shown_nick().map(str::to_owned))
                     .or_else(|| {
                         mentioned
                             .and_then(|user| user["member"]["nick"].as_str())
@@ -559,7 +559,7 @@ impl Root {
                 .stores
                 .members
                 .get(guild.id, author.id)
-                .and_then(|member| member.nick.clone());
+                .and_then(|member| member.shown_nick().map(str::to_owned));
             Some(message_title(
                 nick.as_deref().unwrap_or(author.display_name()),
                 &channel_name,

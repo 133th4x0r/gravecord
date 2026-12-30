@@ -50,6 +50,7 @@ pub(in crate::ui) mod drag_favorite_emotes;
 pub(in crate::ui) mod draft_navigator;
 pub(in crate::ui) mod dragify;
 pub(in crate::ui) mod duplicate_category;
+pub(in crate::ui) mod edit_users;
 pub(in crate::ui) mod equi_tweaks;
 pub(in crate::ui) mod equicord_toolbox;
 pub(in crate::ui) mod equissant;
@@ -1476,6 +1477,7 @@ impl super::Root {
 pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor>> {
     let mut out = command_palette::editors();
     out.extend(draft_navigator::editors());
+    out.extend(edit_users::editors());
     out.extend(font_loader::editors());
     out.extend(gif_collections::editors());
     out.extend(keyboard_navigation::editors());

@@ -135,6 +135,7 @@ plugins.imported-invalid = Settings this version cannot hold, left as they were:
 plugins.imported-voice = VoiceStats: voice time with {count, plural, one {# person} other {# people}}.
 plugins.imported-pins = PinDMs: {count, plural, one {# category} other {# categories}}.
 plugins.imported-icons = CustomFolderIcons: the icons of {count, plural, one {# folder} other {# folders}}.
+plugins.imported-edits = EditUsers: {count, plural, one {# person} other {# people}}.
 plugins.imported-skipped = Not imported: {name}.
 
 # Settings pages of the official client: switches and texts of ours on them.
@@ -1726,6 +1727,7 @@ plugin.dragify.reuse-existing-invites-about = Prefer reusing an existing invite 
 plugin.dragify.allow-chat-body-drop = Allow Chat Body Drop
 plugin.dragify.allow-chat-body-drop-about = Also accept Dragify drops anywhere over the message list.
 plugin.duplicate-category = Adds an option to duplicate a category with the same permissions.
+plugin.edit-users = Customize how users appear in your Discord client.
 plugin.equibop-stream-fixes = Tries to fix stream quality on Equibop by patching Discord's encoder and quality restrictions.
 plugin.equibop-stream-fixes.unlock-quality-options = Unlock Quality Options
 plugin.equibop-stream-fixes.unlock-quality-options-about = Unlock stream quality options regardless of Nitro status
@@ -4106,6 +4108,31 @@ plugin.folder-notification-settings.folder-muted = Muted {count, plural, one {# 
 plugin.folder-notification-settings.folder-unmuted = Unmuted {count, plural, one {# server} other {# servers}} in {folder}
 plugin.folder-notification-settings.folder-level = Updated notification settings for {count, plural, one {# server} other {# servers}} in {folder}
 plugin.folder-notification-settings.folder-suppression = Updated suppression settings for {count, plural, one {# server} other {# servers}} in {folder}
+
+# EditUsers: its row in a person's menu and its dialog.
+plugin.edit-users.menu = Edit User
+plugin.edit-users.title = Edit User {name}
+plugin.edit-users.over-role = Override server role colors
+plugin.edit-users.over-role-note = Use this color even when the person has a colored role.
+plugin.edit-users.hide-nicks = Hide server nicknames
+plugin.edit-users.prefer-nicks = Prefer server nicknames over this name
+plugin.edit-users.hide-avatars = Hide server avatars
+plugin.edit-users.prefer-avatars = Prefer server avatars over this image
+plugin.edit-users.hide-banners = Hide server banners
+plugin.edit-users.prefer-banners = Prefer server banners over this image
+plugin.edit-users.default-avatar = Use Discord's default avatar
+plugin.edit-users.default-avatar-note = Shows the default avatar for this person in every server and DM.
+plugin.edit-users.avatar-url = Optional avatar URL
+plugin.edit-users.banner-url = Optional banner URL
+plugin.edit-users.picture-here = An image from this computer
+plugin.edit-users.tag = Message Tag
+plugin.edit-users.tag-none = Hide tag
+plugin.edit-users.saved = User edits saved.
+plugin.edit-users.bad-url = Image URLs must start with http:// or https://.
+plugin.edit-users.bad-color = Colors are six hex digits, such as #5865F2.
+plugin.edit-users.bad-type = Choose a PNG, JPEG, GIF or WebP image.
+plugin.edit-users.bad-size = Images must be 10 MB or smaller.
+plugin.edit-users.bad-file = This image could not be read.
 
 # Features a plugin of the same name brings to other clients, after "{name} is built into gravecord:".
 plugins.native-roles = profiles always show every role a member has

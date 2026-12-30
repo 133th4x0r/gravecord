@@ -2,6 +2,7 @@
 //! Names and getters follow `STORES`; the rest of each store is not mirrored yet.
 
 pub mod account_events;
+pub mod aliases;
 pub mod autocomplete;
 pub mod automod_messages;
 pub mod calls;
@@ -588,7 +589,13 @@ impl User {
         Value::Object(out)
     }
 
+    /// The name they are shown with: the one they have in this client alone ([`aliases`]), else their own.
     pub fn display_name(&self) -> &str {
+        aliases::name_of(self.id).unwrap_or_else(|| self.own_display_name())
+    }
+
+    /// The name they gave themselves.
+    pub fn own_display_name(&self) -> &str {
         self.global_name.as_deref().unwrap_or(&self.username)
     }
 

@@ -508,7 +508,7 @@ impl Root {
                     |stored| stored.roles.clone(),
                 );
                 let nick = match stored {
-                    Some(stored) => stored.nick.as_deref(),
+                    Some(stored) => stored.shown_nick(),
                     None => member["nick"].as_str(),
                 };
                 let name = nick

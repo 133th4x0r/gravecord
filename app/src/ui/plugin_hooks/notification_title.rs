@@ -32,7 +32,7 @@ impl Root {
     fn notification_name(&self, guild: Option<Id>, user: &User) -> String {
         guild
             .and_then(|guild| self.stores.members.get(guild, user.id))
-            .and_then(|member| member.nick.clone())
+            .and_then(|member| member.shown_nick().map(str::to_owned))
             .unwrap_or_else(|| self.dm_display_name(user))
     }
 

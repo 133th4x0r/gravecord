@@ -166,6 +166,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "DragFavoriteEmotes" => &[Customisation, Chat, Emotes],
         "Dragify" => &[Chat, Servers, Utility, Voice],
         "DuplicateCategory" => &[Utility],
+        "EditUsers" => &[Appearance, Customisation],
         "EquiTweaks" => &[Appearance, Commands, Utility],
         "EquibopStreamFixes" => &[Voice],
         "EquicordToolbox" => &[Voice, Accessibility],

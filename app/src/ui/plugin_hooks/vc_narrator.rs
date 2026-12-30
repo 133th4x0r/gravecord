@@ -60,7 +60,7 @@ impl Root {
             .stores
             .members
             .get(guild_id, user_id)
-            .and_then(|m| m.nick.as_deref())
+            .and_then(|m| m.shown_nick())
             .unwrap_or(display_name);
         let channel_name = self
             .stores

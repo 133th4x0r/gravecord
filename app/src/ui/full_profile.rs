@@ -3368,7 +3368,7 @@ impl Root {
             .unwrap_or_else(|| {
                 open_guild
                     .and_then(|guild| self.stores.members.get(guild, id))
-                    .and_then(|member| member.nick.as_deref())
+                    .and_then(|member| member.shown_nick())
                     .filter(|nick| !nick.is_empty())
                     .map_or_else(|| user.display_name().to_owned(), str::to_owned)
             });
@@ -3397,6 +3397,8 @@ impl Root {
             })
             .filter(|pronouns| !pronouns.is_empty())
             .map(str::to_owned);
+        // Not in the pinned client: EditUsers' pronouns (`plugin_hooks/edit_users.rs`).
+        let pronouns = crate::plugins::edit_users::pronouns(id).or(pronouns);
         let bio = body
             .and_then(|body| {
                 for_guild

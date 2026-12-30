@@ -3719,7 +3719,12 @@ impl Root {
         let member_query = state.member_search.read(cx).text().trim().to_owned();
         let filtered = Self::filter_role_members(
             members,
-            |uid| self.stores.members.get(guild, uid).and_then(|m| m.nick.as_deref()),
+            |uid| {
+                self.stores
+                    .members
+                    .get(guild, uid)
+                    .and_then(|m| m.shown_nick())
+            },
             &member_query,
         );
         div()

@@ -426,7 +426,7 @@ impl Root {
 
     /// `getAvatarURL` of an account's avatar, playing when `animate` and it can.
     fn view_icons_avatar_url(user: &User, animate: bool) -> String {
-        if let Some(url) = super::userpfp_avatar(user, animate) {
+        if let Some((_, url)) = super::edit_users::custom_avatar(user, animate) {
             return url;
         }
         match user.avatar.as_deref() {

@@ -1241,4 +1241,24 @@ mod tests {
         assert_eq!(disk.get(7).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_large_picture_of_a_person_is_the_chosen_avatar_too() {
+        crate::plugins::update_on_this_thread(|state| {
+            state.master = true;
+            state.set_enabled(ID, true);
+        });
+        let choose = |chosen| {
+            AVATARS.with(|cell| *cell.borrow_mut() = Some(AvatarStore::from_local(chosen)));
+        };
+        let value = json!({"id": "7001", "username": "ann", "avatar": "own"});
+        let user = User::from_value(&value).unwrap();
+        let shown = || [80, 300].map(|side| super::super::super::avatar_source_at(&user, side).1);
+        choose(HashMap::new());
+        assert!(shown().iter().all(|url| url.contains("/avatars/7001/own")));
+        let url = "https://example.org/a.png".to_owned();
+        choose(HashMap::from([(7001, url.clone())]));
+        assert_eq!(shown(), [url.clone(), url]);
+    }
 }
