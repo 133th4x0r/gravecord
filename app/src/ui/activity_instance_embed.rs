@@ -754,6 +754,34 @@ mod card_tests {
     }
 
     #[gpui::test]
+    fn an_activitys_message_is_not_forwarded(cx: &mut TestAppContext) {
+        let (root, _queue) = root(cx, USE_EMBEDDED_ACTIVITIES);
+        root.update(cx, |root, _| {
+            root.channel = Some(TEXT);
+            for launched in [true, false] {
+                let mut message = message(TEXT);
+                message.extra.activity_instance = launched;
+                assert_eq!(root.bar_caps(&message, false).can_forward, !launched);
+                let id = message.id;
+                root.stores.messages.insert(TEXT, vec![message]);
+                assert_eq!(root.saved_flags(id).no_forward, launched);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn the_line_of_an_activity_keeps_its_picture_in_the_compact_view(cx: &mut TestAppContext) {
+        let (root, _queue) = root(cx, USE_EMBEDDED_ACTIVITIES);
+        root.update(cx, |root, _| {
+            let mut message = message(TEXT);
+            assert!(!root.interaction_avatar_hidden(&message, 2, true));
+            message.extra.activity_instance = false;
+            assert!(root.interaction_avatar_hidden(&message, 2, true));
+            assert!(!root.interaction_avatar_hidden(&message, 2, false));
+        });
+    }
+
+    #[gpui::test]
     fn an_activity_a_command_started_reads_started(cx: &mut TestAppContext) {
         let (root, _queue) = root(cx, USE_EMBEDDED_ACTIVITIES);
         root.update(cx, |root, _| {

@@ -1794,6 +1794,15 @@ mod launch_tests {
         });
         let (key, route) = asked.expect("the application is asked for");
         assert!(route.contains("application_ids=880"), "{route}");
+        // The next word of it, before the answer, does not ask again.
+        root.update(cx, |root, cx| {
+            let ours = event(None, DM, "L1", &[("1", "s1"), ("2", "s2")]);
+            root.activity_dispatched("EMBEDDED_ACTIVITY_UPDATE_V2", &ours, cx);
+        });
+        let again = std::iter::from_fn(|| queue.try_recv()).any(|request| {
+            matches!(request, Request::Fetch { route, .. } if route.starts_with("/applications/public"))
+        });
+        assert!(!again, "it was asked for twice");
         root.update(cx, |root, cx| {
             let answer = json!([{"id": APP, "name": "Card Table", "icon": null}]);
             root.live_application_batch_fetched(&key, &answer, cx);
@@ -1804,6 +1813,30 @@ mod launch_tests {
             root.fetched.clear();
             assert_eq!(root.activity_name(APP).as_deref(), Some("Card Table"));
         });
+    }
+
+    /// An application the answer leaves out is not asked for with every further word of its activity.
+    #[gpui::test]
+    fn an_application_nobody_knows_is_asked_for_once(cx: &mut TestAppContext) {
+        let (root, mut queue, cx) = root(cx);
+        let mut asked = Vec::new();
+        for _ in 0..3 {
+            root.update(cx, |root, cx| {
+                let theirs = event(None, DM, "L1", &[("2", "s2")]);
+                root.activity_dispatched("EMBEDDED_ACTIVITY_UPDATE_V2", &theirs, cx);
+            });
+            let keys = std::iter::from_fn(|| queue.try_recv()).filter_map(|request| match request {
+                Request::Fetch { key, route } if route.starts_with("/applications/public") => {
+                    Some(key)
+                }
+                _ => None,
+            });
+            asked.extend(keys);
+            root.update(cx, |root, cx| {
+                root.live_application_batch_fetched(&asked[0], &json!([]), cx);
+            });
+        }
+        assert_eq!(asked.len(), 1);
     }
 
     #[gpui::test]

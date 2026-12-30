@@ -606,11 +606,7 @@ impl Root {
         }
         let avatar = self.images.get(&self.guild_avatar_source(user).0).cloned();
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
-        // `et`: a launched activity's line keeps the avatar in the compact view.
-        let hide_avatar = (compact && !message.extra.activity_instance)
-            || self.is_blocked(user.id)
-            || self.stores.is_ignored(user.id);
-        let lead: AnyElement = if hide_avatar {
+        let lead: AnyElement = if self.interaction_avatar_hidden(message, user.id, compact) {
             command_slash_badge()
         } else {
             self.profile_trigger(
@@ -726,6 +722,19 @@ impl Root {
                 .child(self.role_named_in(guild_id, user, name)),
             cx,
         )
+    }
+
+    /// `et`: whether the bar has the slash badge in place of the picture of `user`. A launched activity's line keeps the
+    /// picture in the compact view.
+    pub(super) fn interaction_avatar_hidden(
+        &self,
+        message: &Message,
+        user: dc_state::Id,
+        compact: bool,
+    ) -> bool {
+        (compact && !message.extra.activity_instance)
+            || self.is_blocked(user)
+            || self.stores.is_ignored(user)
     }
 
     /// The words of the bar: "{user} used {command}". For an activity another command than the entry point launched,
