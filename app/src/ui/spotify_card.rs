@@ -296,9 +296,8 @@ fn facts(kind: Kind, page: Option<&Page>, songs: Option<usize>) -> String {
     if kind.is_list() {
         // Spotify's page stops at 50 or 100 songs of a playlist, so only the embed knows how many it has.
         let on_page = page.map(|page| page.tracks.len());
-        match songs.or(on_page.filter(|_| kind == Kind::Album)) {
-            Some(songs) => parts.push(dc_intl::msg!("spotify.songs", songs = songs)),
-            None => {}
+        if let Some(songs) = songs.or(on_page.filter(|_| kind == Kind::Album)) {
+            parts.push(dc_intl::msg!("spotify.songs", songs = songs));
         }
     } else if let Some(page) = page {
         let date = page

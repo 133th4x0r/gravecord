@@ -240,7 +240,7 @@ mod tests {
         assert!(overrides_from(&json!({"a": "x"})).is_empty());
         assert_eq!(
             guild_summary(&[1, -1, 1]),
-            "1 guilds in bucket -1, 2 guilds in bucket 1"
+            "1 guild in bucket -1, 2 guilds in bucket 1"
         );
         assert_eq!(short_label(System::Legacy, 0), "Control");
         assert_eq!(short_label(System::Apex, 3), "Variant 3");
