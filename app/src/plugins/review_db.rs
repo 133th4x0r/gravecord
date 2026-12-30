@@ -162,7 +162,7 @@ pub(crate) fn parse_sender(v: &Value) -> Sender {
             .or_else(|| v["discordId"].as_str())
             .unwrap_or_default()
             .to_owned(),
-        username: v["username"].as_str().unwrap_or("Unknown").to_owned(),
+        username: v["username"].as_str().unwrap_or(dc_intl::tr("Unknown")).to_owned(),
         profile_photo: v["profilePhoto"].as_str().unwrap_or_default().to_owned(),
         badges,
     }

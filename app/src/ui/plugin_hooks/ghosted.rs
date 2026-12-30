@@ -195,7 +195,7 @@ impl Root {
                     ch.name
                         .clone()
                         .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| "Unnamed Group".to_owned())
+                        .unwrap_or_else(|| dc_intl::tr("Unnamed Group").to_owned())
                 } else {
                     self.stores
                         .dm_recipient(ch)
@@ -385,7 +385,7 @@ impl Root {
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-default"))
-                .child("No ghosts here!")
+                .child(dc_intl::tr("No ghosts here!"))
         } else {
             div()
                 .py(px(16.))
@@ -410,7 +410,7 @@ impl Root {
         });
         let spec = modal::Spec {
             id: "ghosted-modal",
-            title: format!("Ghosted Users ({count})").into(),
+            title: dc_intl::msg!("plugin.ghosted.ghosted-users", count = count).into(),
             subtitle: None,
             body: Some(body.into_any_element()),
             buttons: clear_all.into_iter().collect(),
@@ -428,7 +428,7 @@ fn indicator_tip(names: &[String]) -> String {
     if names.len() <= 5 {
         names.join(", ")
     } else {
-        format!("{} Ghosted Users", names.len())
+        dc_intl::msg!("plugin.ghosted.ghosted-users-2", count = names.len())
     }
 }
 

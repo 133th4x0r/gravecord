@@ -147,7 +147,7 @@ pub(crate) fn dialog_name(path_and_query: &str) -> String {
     let path = path_and_query.split('?').next().unwrap_or_default();
     match path.rsplit('/').next().filter(|name| !name.is_empty()) {
         Some(name) => percent_decode(name),
-        None => "Unknown attachment".to_owned(),
+        None => dc_intl::tr("Unknown attachment").to_owned(),
     }
 }
 
@@ -273,7 +273,7 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>, usize)>, String> {
         };
         inflated += content.len();
         if inflated > MAX_INFLATED_BYTES {
-            return Err(TOO_LARGE.to_owned());
+            return Err(dc_intl::tr(TOO_LARGE).to_owned());
         }
         let size = if wanted { content.len() } else { size };
         match files.iter_mut().find(|(known, _, _)| *known == name) {

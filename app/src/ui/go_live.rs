@@ -1521,7 +1521,7 @@ impl Root {
                             state.step = Step::Chosen(Source {
                                 id,
                                 name: if window {
-                                    "Window".to_owned()
+                                    dc_intl::tr("Window").to_owned()
                                 } else {
                                     dc_intl::tr("Entire Screen").to_owned()
                                 },

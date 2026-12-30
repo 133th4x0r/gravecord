@@ -277,7 +277,7 @@ impl Root {
         });
         if cfg.show_tooltip {
             STATE.with(|c| {
-                c.borrow_mut().auto_notice = Some("Auto-translating outgoing message...".into());
+                c.borrow_mut().auto_notice = Some(dc_intl::tr("Auto-translating outgoing message...").into());
             });
         }
         cx.notify();
@@ -426,9 +426,9 @@ impl Root {
             .with(|c| c.borrow().auto_notice.clone())
             .unwrap_or_else(|| {
                 if cfg.auto_translate {
-                    "Translate (Auto-Translate ON — Shift+Click or Right-Click to toggle)".into()
+                    dc_intl::tr("Translate (Auto-Translate ON — Shift+Click or Right-Click to toggle)").into()
                 } else {
-                    "Translate Settings (Shift+Click or Right-Click to toggle Auto-Translate)"
+                    dc_intl::tr("Translate Settings (Shift+Click or Right-Click to toggle Auto-Translate)")
                         .into()
                 }
             });
@@ -497,16 +497,16 @@ impl Root {
         let rows: [(&'static str, &'static str, &str); 4] = [
             (
                 "receivedInput",
-                "Incoming Source Language",
+                dc_intl::tr("Incoming Source Language"),
                 &cfg.received_input,
             ),
             (
                 "receivedOutput",
-                "Incoming Target Language",
+                dc_intl::tr("Incoming Target Language"),
                 &cfg.received_output,
             ),
-            ("sentInput", "Outgoing Source Language", &cfg.sent_input),
-            ("sentOutput", "Outgoing Target Language", &cfg.sent_output),
+            ("sentInput", dc_intl::tr("Outgoing Source Language"), &cfg.sent_input),
+            ("sentOutput", dc_intl::tr("Outgoing Target Language"), &cfg.sent_output),
         ];
         let mut body = div().px(px(20.)).pb(px(16.)).flex().flex_col().gap(px(10.));
         if let Some(field_key) = picking {
@@ -517,7 +517,13 @@ impl Root {
                         .text_size(px(12.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-muted"))
-                        .child(format!("Choose language for {field_key}:")),
+                        .child(dc_intl::msg!(
+                            "plugin.translate.choose-language",
+                            field = rows
+                                .iter()
+                                .find(|(key, _, _)| *key == field_key)
+                                .map_or(field_key, |(_, label, _)| *label)
+                        )),
                 )
                 .child(
                     div()
@@ -624,7 +630,7 @@ impl Root {
                         div()
                             .text_size(px(13.))
                             .text_color(color("--text-strong"))
-                            .child("Auto-Translate Outgoing Messages"),
+                            .child(dc_intl::tr("Auto-Translate Outgoing Messages")),
                     )
                     .child(
                         div()
@@ -642,7 +648,7 @@ impl Root {
         let card = plugin_modal::shell("translate-modal", 400.)
             .child(plugin_modal::header(
                 dc_intl::tr("Translate"),
-                Some("Configure translation languages & auto-translate".into()),
+                Some(dc_intl::tr("Configure translation languages & auto-translate").into()),
                 cx.listener(|_, _, _, cx| {
                     close_modal();
                     cx.notify();
@@ -676,7 +682,7 @@ impl Root {
             .child(
                 action_chip(
                     "tr-open-modal",
-                    "Customize Languages & Auto-Translate",
+                    dc_intl::tr("Customize Languages & Auto-Translate"),
                     true,
                     false,
                 )

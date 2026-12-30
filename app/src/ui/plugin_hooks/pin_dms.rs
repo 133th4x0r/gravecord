@@ -206,7 +206,7 @@ fn pin_rows(list: &[Category], channel: Id, custom: bool) -> Vec<(PinRow, String
         .iter()
         .find(|category| category.channels.contains(&channel))
     {
-        None => std::iter::once((PinRow::AddCategory, "Add Category".to_owned()))
+        None => std::iter::once((PinRow::AddCategory, dc_intl::tr("Add Category").to_owned()))
             .chain(
                 list.iter()
                     .enumerate()
@@ -219,7 +219,7 @@ fn pin_rows(list: &[Category], channel: Id, custom: bool) -> Vec<(PinRow, String
                 .iter()
                 .position(|id| *id == channel)
                 .unwrap_or(0);
-            let mut rows = vec![(PinRow::Unpin, "Unpin DM".to_owned())];
+            let mut rows = vec![(PinRow::Unpin, dc_intl::tr("Unpin DM").to_owned())];
             if custom && at > 0 {
                 rows.push((PinRow::Up, dc_intl::tr("Move Up").to_owned()));
             }
@@ -365,7 +365,7 @@ impl Root {
         if current().is_none() || self.pin_channel_of(target).is_none() {
             return items;
         }
-        let mut row = Row::new(Act::PluginPinDms, "Pin DMs");
+        let mut row = Row::new(Act::PluginPinDms, dc_intl::tr("Pin DMs"));
         row.caret = true;
         let at_act = |act: Act| {
             items
@@ -561,7 +561,7 @@ impl Root {
         let count = self
             .pin_account()
             .map_or(0, |account| categories(account).len());
-        format!("Pin Category {}", count + 1)
+        dc_intl::msg!("plugin.pin-dms.pin-category", count = count + 1)
     }
 }
 

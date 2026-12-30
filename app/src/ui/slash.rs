@@ -1029,7 +1029,7 @@ pub(super) fn parse_value(opt: &Opt, text: &str) -> Result<(Value, String), &'st
             if let Some(max) = opt.max_length
                 && text.chars().count() > max
             {
-                return Err("Too long");
+                return Err(dc_intl::tr("Too long"));
             }
             Ok((json!(text), text.to_owned()))
         }
@@ -1042,7 +1042,7 @@ pub(super) fn parse_value(opt: &Opt, text: &str) -> Result<(Value, String), &'st
             .map(|n| (json!(n), n.to_string()))
             .map_err(|_| dc_intl::tr("Enter a number")),
         ATTACHMENT => Err(dc_intl::t("GRdFni")),
-        _ => Err("Choose one from the list"),
+        _ => Err(dc_intl::tr("Choose one from the list")),
     }
 }
 
@@ -3365,10 +3365,7 @@ impl Root {
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .text_color(color("--text-muted"))
-                                        .child(format!(
-                                            "{count} command{}",
-                                            if count == 1 { "" } else { "s" }
-                                        )),
+                                        .child(dc_intl::msg!("slash.commands", count = count)),
                                 ),
                         )
                         .on_click(self.on_view(cx, move |this, _, window, cx| {

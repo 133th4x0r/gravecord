@@ -102,7 +102,7 @@ fn prepare(
     parse: bool,
     nonce: u64,
 ) -> Result<(Picked, Option<clip::Parsed>), String> {
-    let failed = || "Couldn't prepare the selected file.".to_owned();
+    let failed = || dc_intl::tr("Couldn't prepare the selected file.").to_owned();
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -114,7 +114,7 @@ fn prepare(
     if size == 0 || size > clip::MAX_CLIP_SIZE {
         return Err(failed());
     }
-    let bytes = std::fs::read(path).map_err(|_| "Couldn't read the selected file.".to_owned())?;
+    let bytes = std::fs::read(path).map_err(|_| dc_intl::tr("Couldn't read the selected file.").to_owned())?;
     let parsed = parse.then(|| clip::parse_metadata(&bytes)).flatten();
     let folder = temp_folder().join(nonce.to_string());
     std::fs::create_dir_all(&folder).map_err(|_| failed())?;
@@ -123,7 +123,7 @@ fn prepare(
         .and_then(|()| dc_clips::mp4::replace_metadata(&stamped, b"{}"));
     if written.is_err() {
         let _ = std::fs::remove_dir_all(&folder);
-        return Err("Couldn't update clip metadata.".to_owned());
+        return Err(dc_intl::tr("Couldn't update clip metadata.").to_owned());
     }
     Ok((Picked { name, stamped }, parsed))
 }
@@ -131,7 +131,7 @@ fn prepare(
 impl Root {
     /// The "+" menu's row (`channel-attach`).
     pub(in crate::ui) fn clip_upload_plus_label(&self) -> Option<&'static str> {
-        (on() && self.channel.is_some()).then_some("Upload Clip File")
+        (on() && self.channel.is_some()).then_some(dc_intl::tr("Upload Clip File"))
     }
 
     fn clip_upload_editor(
@@ -166,11 +166,11 @@ impl Root {
                 true,
                 cx,
             ),
-            Self::clip_upload_editor(Field::Title, "", "Epic Moment", true, cx),
-            Self::clip_upload_editor(Field::Participants, "", "Select friends", true, cx),
+            Self::clip_upload_editor(Field::Title, "", dc_intl::tr("Epic Moment"), true, cx),
+            Self::clip_upload_editor(Field::Participants, "", dc_intl::tr("Select friends"), true, cx),
             Self::clip_upload_editor(Field::CreatedAt, &created, "YYYY-MM-DDTHH:MM", true, cx),
-            Self::clip_upload_editor(Field::Message, "", "Check out this clip!", false, cx),
-            Self::clip_upload_editor(Field::Application, "", "Custom application ID", true, cx),
+            Self::clip_upload_editor(Field::Message, "", dc_intl::tr("Check out this clip!"), false, cx),
+            Self::clip_upload_editor(Field::Application, "", dc_intl::tr("Custom application ID"), true, cx),
         ];
         let old = DIALOG.with(|dialog| {
             dialog.borrow_mut().replace(Dialog {
@@ -241,7 +241,7 @@ impl Root {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select clip file".into()),
+            prompt: Some(dc_intl::tr("Select clip file").into()),
         });
         let nonce = now_ms().unsigned_abs();
         cx.spawn(async move |this, cx| {
@@ -396,7 +396,7 @@ impl Root {
         let reply = self
             .take_channel_reply(channel)
             .map(|(guild, id, _)| (guild, id));
-        self.put_app_toast("Checking clip file.".to_owned(), false, cx);
+        self.put_app_toast(dc_intl::tr("Checking clip file.").to_owned(), false, cx);
         let _ = self.requests.send(crate::net::Request::PluginClipUpload {
             key: format!("{KEY}{channel}"),
             channel,
@@ -429,13 +429,13 @@ impl Root {
             }));
         }
         if ok {
-            self.put_app_toast("Clip uploaded.".to_owned(), true, cx);
+            self.put_app_toast(dc_intl::tr("Clip uploaded.").to_owned(), true, cx);
             DIALOG.with(|dialog| dialog.borrow_mut().take());
         } else {
             let message = body["message"]
                 .as_str()
                 .filter(|message| !message.is_empty())
-                .unwrap_or("Failed to upload clip.")
+                .unwrap_or(dc_intl::tr("Failed to upload clip."))
                 .to_owned();
             self.put_app_toast(message, false, cx);
             DIALOG.with(|dialog| {
@@ -608,7 +608,7 @@ impl Root {
                 .bg(color("--background-feedback-mod-critical"))
                 .text_color(color("--text-default"))
                 .text_size(px(14.))
-                .child("Created at must be a valid date.")
+                .child(dc_intl::tr("Created at must be a valid date."))
         });
         let select_file = div()
             .id("clip-upload-select")
@@ -626,7 +626,7 @@ impl Root {
                 this.cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.clip_upload_choose(cx)))
             })
-            .child("Select File");
+            .child(dc_intl::tr("Select File"));
         let file_section = div()
             .flex()
             .flex_col()
@@ -642,12 +642,12 @@ impl Root {
                             .min_w_0()
                             .text_size(px(14.))
                             .text_color(color("--text-default"))
-                            .child(file_name.unwrap_or_else(|| "No file selected".to_owned())),
+                            .child(file_name.unwrap_or_else(|| dc_intl::tr("No file selected").to_owned())),
                     ),
             )
             .child(div().mt(px(8.)).child(check_row(
                 "clip-upload-parse",
-                "Parse clip metadata from file",
+                dc_intl::tr("Parse clip metadata from file"),
                 parse,
                 cx,
             )));
@@ -744,7 +744,7 @@ impl Root {
                     .mb(px(8.))
                     .text_size(px(14.))
                     .text_color(color("--text-default"))
-                    .child("Only tag people who were present and have consented to being in this clip."),
+                    .child(dc_intl::tr("Only tag people who were present and have consented to being in this clip.")),
             )
             .children(editor(Field::Participants).map(|editor| field_box(editor.into_any_element(), false)))
             .child(
@@ -822,10 +822,10 @@ impl Root {
             .gap(px(12.))
             .children(notice)
             .child(file_section)
-            .child(text_section("File name", Field::FileName, false))
+            .child(text_section(dc_intl::tr("File name"), Field::FileName, false))
             .child(text_section(dc_intl::tr("Title"), Field::Title, false))
             .child(participants_section)
-            .child(text_section("Created at", Field::CreatedAt, false))
+            .child(text_section(dc_intl::tr("Created at"), Field::CreatedAt, false))
             .child(text_section(dc_intl::t("BAB0yK"), Field::Message, true))
             .child(application_section)
             .child(
@@ -846,7 +846,7 @@ impl Root {
         let ready = self.clip_upload_ready(cx);
         let spec = modal::Spec {
             id: "clip-upload-dialog",
-            title: SharedString::from("Upload Clip File"),
+            title: SharedString::from(dc_intl::tr("Upload Clip File")),
             subtitle: None,
             body: Some(body),
             buttons: vec![
@@ -862,7 +862,7 @@ impl Root {
                 ),
                 modal::button(
                     "clip-upload-send",
-                    if uploading { "Uploading" } else { dc_intl::tr("Upload") },
+                    if uploading { dc_intl::tr("Uploading") } else { dc_intl::tr("Upload") },
                     if ready {
                         modal::Tone::Primary
                     } else {

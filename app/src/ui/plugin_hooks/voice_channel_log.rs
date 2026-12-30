@@ -294,7 +294,7 @@ impl Root {
         Some(
             self.with_tip(
                 "voice-channel-log-tip",
-                Tip::text("Voice Channel Logs", Side::Bottom),
+                Tip::text(dc_intl::tr("Voice Channel Logs"), Side::Bottom),
                 button,
                 cx,
             )
@@ -360,18 +360,18 @@ impl Root {
                 .justify_center()
                 .text_size(px(14.))
                 .text_color(color("--text-muted"))
-                .child("No logs to display.")
+                .child(dc_intl::tr("No logs to display."))
         } else {
             div().py(px(8.)).flex().flex_col().children(rows)
         };
         let spec = modal::Spec {
             id: "voice-channel-log",
-            title: format!("{name} logs").into(),
+            title: dc_intl::msg!("plugin.voice-channel-log.title", name = name).into(),
             subtitle: None,
             body: Some(body.into_any_element()),
             buttons: vec![modal::button(
                 "voice-channel-log-clear",
-                "Clear logs",
+                dc_intl::tr("Clear logs"),
                 modal::Tone::Critical,
                 move |_, _, cx| {
                     STATE.with_borrow_mut(|state| state.by_channel.remove(&channel_id));
@@ -414,7 +414,7 @@ impl Root {
             .app
             .as_ref()
             .and_then(|app| self.activities.names.get(app).cloned())
-            .unwrap_or_else(|| "Unknown activity".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Unknown activity").to_owned());
         let text = describe(entry.kind, &app);
         let avatar = div()
             .id(SharedString::from(format!("vcl-avatar-{ix}")))
@@ -438,7 +438,7 @@ impl Root {
             let saved = sound.clone();
             actions.push(self.voice_channel_log_action(
                 format!("vcl-play-{ix}"),
-                "Play sound",
+                dc_intl::tr("Play sound"),
                 "plugin_vcl_play",
                 move |this, _| {
                     let volume = settings().map_or(0.5, |(_, _, volume)| f64::from(volume));
@@ -448,7 +448,7 @@ impl Root {
             ));
             actions.push(self.voice_channel_log_action(
                 format!("vcl-save-{ix}"),
-                "Save sound",
+                dc_intl::tr("Save sound"),
                 "plugin_vcl_save",
                 move |this, cx| {
                     let kind = settings().map_or_else(|| ".ogg".to_owned(), |(_, kind, _)| kind);
@@ -460,7 +460,7 @@ impl Root {
         if let Some(app) = entry.app.as_ref().and_then(|app| app.parse::<Id>().ok()) {
             actions.push(self.voice_channel_log_action(
                 format!("vcl-app-{ix}"),
-                "View activity",
+                dc_intl::tr("View activity"),
                 "plugin_vcl_view",
                 move |this, cx| {
                     close_modal();

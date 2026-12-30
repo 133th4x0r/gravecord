@@ -120,7 +120,7 @@ impl Root {
         row = row.child(self.with_tip(
             "membercount-online",
             Tip::body(
-                Body::Text(format!("{online} online in this channel").into()),
+                Body::Text(dc_intl::msg!("plugin.member-count.online-in-this-channel", online = online).into()),
                 Side::Bottom,
             ),
             part(dot(18., true), online, "--green-360"),
@@ -129,7 +129,7 @@ impl Root {
         row = row.child(self.with_tip(
             "membercount-total",
             Tip::body(
-                Body::Text(format!("{} total server members", number(counts.total)).into()),
+                Body::Text(dc_intl::msg!("plugin.member-count.total-server-members", number = number(counts.total)).into()),
                 Side::Bottom,
             ),
             part(dot(15., false), number(counts.total), "--primary-400"),
@@ -140,7 +140,7 @@ impl Root {
                 self.with_tip(
                     "membercount-voice",
                     Tip::body(
-                        Body::Text(format!("{} members in voice", number(counts.voice)).into()),
+                        Body::Text(dc_intl::msg!("plugin.member-count.members-in-voice", number = number(counts.voice)).into()),
                         Side::Bottom,
                     ),
                     part(

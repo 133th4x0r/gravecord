@@ -479,7 +479,7 @@ impl Root {
                     })
                     .unwrap_or_else(|| dc_state::User {
                         id: state.user_id,
-                        username: format!("Speaker {}", state.user_id),
+                        username: dc_intl::msg!("stage.speaker", id = state.user_id),
                         ..Default::default()
                     });
                 speakers.push((user, self.voice_member_speaking(state)));

@@ -112,7 +112,7 @@ pub(super) fn content_of(message: &Message) -> Option<PeekContent> {
     if !message.content.is_empty() {
         if gif_url_regex().is_match(&message.content) {
             return Some(PeekContent::Label {
-                text: "sent a GIF".to_owned(),
+                text: dc_intl::tr("sent a GIF").to_owned(),
                 icon: PeekIcon::Gif,
             });
         }
@@ -120,7 +120,7 @@ pub(super) fn content_of(message: &Message) -> Option<PeekContent> {
     }
     if message.is_voice_message() {
         return Some(PeekContent::Label {
-            text: "voice message".to_owned(),
+            text: dc_intl::tr("voice message").to_owned(),
             icon: PeekIcon::Voice,
         });
     }

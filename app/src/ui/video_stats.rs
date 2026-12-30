@@ -32,28 +32,28 @@ impl VideoStats {
         let mut rows = Vec::new();
         if let Some(codec) = &self.codec {
             if let Some(container) = &codec.container_format {
-                rows.push(("Container", container.clone(), false));
+                rows.push((dc_intl::tr("Container"), container.clone(), false));
             }
             if codec.is_progressive.is_some() || codec.is_fragmented.is_some() {
                 let mut kinds = Vec::new();
                 if codec.is_progressive == Some(true) {
-                    kinds.push("Progressive");
+                    kinds.push(dc_intl::tr("Progressive"));
                 }
                 if codec.is_fragmented == Some(true) {
-                    kinds.push("Fragmented");
+                    kinds.push(dc_intl::tr("Fragmented"));
                 }
                 let format = if kinds.is_empty() {
                     dc_intl::tr("Standard").to_owned()
                 } else {
                     kinds.join(", ")
                 };
-                rows.push((dc_intl::tr("Format"), format, false));
+                rows.push((dc_intl::t("word.format"), format, false));
             }
             let rate = self
                 .frame_rate
                 .map_or_else(|| dc_intl::tr("N/A").to_owned(), |rate| format!("{rate} fps"));
             let dropped = if self.dropped_frames > 0 {
-                format!(" ({} dropped)", self.dropped_frames)
+                format!(" {}", dc_intl::msg!("video-stats.dropped", count = self.dropped_frames))
             } else {
                 String::new()
             };
@@ -63,7 +63,7 @@ impl VideoStats {
                 false,
             ));
             rows.push((
-                "Viewport",
+                dc_intl::tr("Viewport"),
                 format!("{}x{}", self.viewport.0, self.viewport.1),
                 false,
             ));
@@ -92,7 +92,7 @@ impl VideoStats {
                     format!(" @ {}", sample_rate_text(rate))
                 });
                 rows.push((
-                    "Audio Channels",
+                    dc_intl::tr("Audio Channels"),
                     format!("{}{rate}", channels_text(channels)),
                     false,
                 ));
@@ -103,7 +103,7 @@ impl VideoStats {
         } else {
             dc_intl::t("dI3q4h").to_owned()
         };
-        rows.push(("Buffer Health", health, false));
+        rows.push((dc_intl::tr("Buffer Health"), health, false));
         if let Some((code, message)) = &self.error {
             let text = if message.is_empty() {
                 code.to_string()
@@ -203,7 +203,7 @@ impl Root {
         let json = stats.json();
         let copy = self.with_tip(
             format!("video-stats-copy-{src}"),
-            Tip::text(if copied { dc_intl::tr("Copied!") } else { "Copy to JSON" }, Side::Top),
+            Tip::text(if copied { dc_intl::tr("Copied!") } else { dc_intl::tr("Copy to JSON") }, Side::Top),
             button("video-stats-copy", "clips_copy").on_click(cx.listener(
                 move |this, _, _, cx| {
                     cx.stop_propagation();

@@ -53,13 +53,13 @@ impl Root {
             Target::Channel(_) | Target::Thread(_) => {
                 items.push(Entry::Separator);
                 items.push(Entry::Row(
-                    Row::new(Act::PluginLastActiveSelf, "Your Last Message").icon("plugin_history"),
+                    Row::new(Act::PluginLastActiveSelf, dc_intl::tr("Your Last Message")).icon("plugin_history"),
                 ));
             }
             Target::Dm(_) => {
                 items.push(Entry::Separator);
                 items.push(Entry::Row(
-                    Row::new(Act::PluginLastActiveSelf, "Your Last Message").icon("plugin_history"),
+                    Row::new(Act::PluginLastActiveSelf, dc_intl::tr("Your Last Message")).icon("plugin_history"),
                 ));
                 if self.channel.is_some() {
                     items.push(Entry::Row(
@@ -127,7 +127,7 @@ impl Root {
         };
         let ok = body["ok"].as_bool().unwrap_or(false);
         if !ok {
-            self.plugin_notice("Failed to find messages.".to_owned(), dc_intl::tr("OK").to_owned(), cx);
+            self.plugin_notice(dc_intl::tr("Failed to find messages.").to_owned(), dc_intl::tr("OK").to_owned(), cx);
             return true;
         }
         if let Some(message_id) = extract_last_message_id(&body["body"], user_id) {
@@ -136,7 +136,7 @@ impl Root {
             cx.notify();
         } else {
             self.plugin_notice(
-                "Couldn't find any recent messages from this user.".to_owned(),
+                dc_intl::tr("Couldn't find any recent messages from this user.").to_owned(),
                 dc_intl::tr("OK").to_owned(),
                 cx,
             );

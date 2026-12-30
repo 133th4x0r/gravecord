@@ -407,7 +407,7 @@ const RPC_ACTIVITY_TYPES: &[(&str, Lit)] = &[
     ("Playing", Lit::Int(0)),
     ("Streaming", Lit::Int(1)),
     ("Listening", Lit::Int(2)),
-    ("Watching", Lit::Int(3)),
+    ("word.watching", Lit::Int(3)),
     ("Competing", Lit::Int(5)),
 ];
 
@@ -484,7 +484,7 @@ const RPC_EDITOR_FIELDS: &[ListField] = &[
     },
     ListField {
         key: "newState",
-        label: "State",
+        label: "word.state",
         description: "Replacement state (:state:, or null to clear)",
         kind: ListFieldKind::Text {
             default: "",
@@ -769,8 +769,8 @@ const MODIFIERS: &[(&str, Lit)] = &[
 
 /// `singleClickModifiers`: Backspace and Delete first.
 const SINGLE_CLICK_MODIFIERS: &[(&str, Lit)] = &[
-    ("Backspace", Lit::Str("BACKSPACE")),
-    ("Delete", Lit::Str("DELETE")),
+    ("word.backspace-key", Lit::Str("BACKSPACE")),
+    ("word.delete-key", Lit::Str("DELETE")),
     ("None", Lit::Str("NONE")),
     ("Shift", Lit::Str("SHIFT")),
     ("Ctrl", Lit::Str("CTRL")),
@@ -1389,7 +1389,7 @@ const QUESTIFY_INCLUDED_TYPE_FIELDS: &[ListField] = &[
     },
     ListField {
         key: "enabled",
-        label: "Included",
+        label: "word.included",
         description: "Count and notify for Quests of this type.",
         kind: ListFieldKind::Switch { default: true },
     },
@@ -1897,7 +1897,7 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Select {
                     options: &[
                         ("Carousel", Lit::Str("carousel")),
-                        ("List", Lit::Str("list")),
+                        ("word.list", Lit::Str("list")),
                     ],
                     default: 0,
                 },
@@ -2555,7 +2555,7 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[
             Setting {
                 key: "guilds",
-                label: "Guilds",
+                label: "word.guilds",
                 description: "Guilds to let bypass (notified when pinged anywhere in guild)",
                 kind: Kind::Text {
                     default: "",
@@ -2625,7 +2625,7 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[
             Setting {
                 key: "format",
-                label: "Format",
+                label: "word.format",
                 description: "Compact or human readable format.",
                 kind: Kind::Select {
                     options: &[
@@ -3069,7 +3069,7 @@ pub(crate) const DEFS: &[Def] = &[
     Def {
         id: "ChannelTabs",
         name: "ChannelTabs",
-        description: "Allows you to open channels in new tabs and bookmarks, similar to web browsers.",
+        description: "Replaces the built-in tabs with a bar that also has bookmarks, more than nine tabs and more options.",
         origin: Origin::Equicord,
         source: "src/equicordplugins/channelTabs/index.tsx",
         authors: &[
@@ -4019,7 +4019,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "state",
-                label: "State",
+                label: "word.state",
                 description: "",
                 kind: Kind::Text {
                     default: "",
@@ -5074,7 +5074,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "recents",
-                label: "Recents",
+                label: "word.recents",
                 description: "Add \"Remove from Recents\" option to the context menu of frequently used expressions",
                 kind: Kind::Switch { default: true },
             },
@@ -6893,7 +6893,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("12 hours", Lit::Int(43200)),
                         ("1 day", Lit::Int(86400)),
                         ("7 days", Lit::Int(604800)),
-                        ("Forever", Lit::Int(0)),
+                        ("word.forever", Lit::Int(0)),
                     ],
                     default: 6,
                 },
@@ -7131,7 +7131,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "timeFormat",
-                label: "Time",
+                label: "word.time",
                 description: "How long ago it was, or the time of day in the app's time format",
                 kind: Kind::Select {
                     options: &[
@@ -9211,7 +9211,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "epic",
-                label: "Epic",
+                label: "word.epic",
                 description: "Open Epic Games links in the Epic Games Launcher",
                 kind: Kind::Switch { default: true },
             },
@@ -10107,7 +10107,7 @@ pub(crate) const DEFS: &[Def] = &[
                     options: &[
                         ("A-Z", Lit::Str("alphabetical")),
                         ("Z-A", Lit::Str("reverse")),
-                        ("Recent", Lit::Str("recent")),
+                        ("word.recent", Lit::Str("recent")),
                     ],
                     default: 0,
                 },
@@ -10981,7 +10981,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Automatic", Lit::Str("off")),
                         ("Playing", Lit::Str("playing")),
                         ("Listening", Lit::Str("listening")),
-                        ("Watching", Lit::Str("watching")),
+                        ("word.watching", Lit::Str("watching")),
                     ],
                     default: 0,
                 },
@@ -11149,7 +11149,7 @@ pub(crate) const DEFS: &[Def] = &[
                     options: &[
                         ("Playing", Lit::Int(0)),
                         ("Listening", Lit::Int(2)),
-                        ("Watching", Lit::Int(3)),
+                        ("word.watching", Lit::Int(3)),
                         ("Competing", Lit::Int(5)),
                     ],
                     default: 1,
@@ -11446,7 +11446,7 @@ pub(crate) const DEFS: &[Def] = &[
         default_on: false,
         settings: &[Setting {
             key: "sorting",
-            label: "Sorting",
+            label: "word.sorting",
             description: "Username or if applicable Display Name",
             kind: Kind::Select {
                 options: &[
@@ -14022,7 +14022,7 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[
             Setting {
                 key: "format",
-                label: "Format",
+                label: "word.format",
                 description: "Choose the image format to use for non-animated images. Animated images will always use .webp",
                 kind: Kind::Select {
                     options: &[
@@ -14149,7 +14149,7 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "How buttons appear on your own voice row.",
                 kind: Kind::Select {
                     options: &[
-                        ("Display", Lit::Str("display")),
+                        ("word.display", Lit::Str("display")),
                         ("Hide", Lit::Str("hide")),
                         ("Disable", Lit::Str("disable")),
                     ],

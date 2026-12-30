@@ -56,10 +56,10 @@ impl ChannelOpenScrollMode {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::SavedLatest => "Saved Position > Latest Message",
-            Self::Saved => "Saved Position > Oldest Unread > Latest Message",
-            Self::Unread => "Oldest Unread > Latest Message",
-            Self::Bottom => "Latest Message",
+            Self::SavedLatest => dc_intl::tr("Saved Position > Latest Message"),
+            Self::Saved => dc_intl::tr("Saved Position > Oldest Unread > Latest Message"),
+            Self::Unread => dc_intl::tr("Oldest Unread > Latest Message"),
+            Self::Bottom => dc_intl::tr("Latest Message"),
             Self::Default => dc_intl::tr("Discord Default"),
         }
     }

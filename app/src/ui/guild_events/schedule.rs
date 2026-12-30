@@ -454,11 +454,22 @@ pub(super) fn status_line(
             lead: None,
         },
         Tone::Live => match end {
-            Some(end) => Status {
-                tone,
-                text: format!(" \u{2014} Ends {end}"),
-                lead: Some(live.to_owned()),
-            },
+            Some(end) => {
+                let (mut lead, mut text) = (String::new(), String::new());
+                let runs = dc_intl::format_runs(
+                    "vHYgJW",
+                    &[("start", dc_intl::Arg::shown(live)), ("end", dc_intl::Arg::shown(&end))],
+                );
+                for (run, tag) in runs {
+                    let part = if tag.is_some() { &mut lead } else { &mut text };
+                    part.push_str(&run);
+                }
+                Status {
+                    tone,
+                    text,
+                    lead: Some(lead),
+                }
+            }
             None => Status {
                 tone,
                 text: live.to_owned(),

@@ -720,7 +720,7 @@ impl Root {
         }
         items.push(Entry::Separator);
         items.push(Entry::Row(
-            Row::new(Act::PluginSetAvatar, "Set Avatar").icon("clips_pencil"),
+            Row::new(Act::PluginSetAvatar, dc_intl::tr("Set Avatar")).icon("clips_pencil"),
         ));
         items
     }
@@ -728,7 +728,7 @@ impl Root {
     pub(in crate::ui) fn userpfp_open(&mut self, user: Id, cx: &mut Context<Self>) {
         let saved = avatars(|list| list.get(user)).unwrap_or_default();
         let (shown, upload) = if saved.starts_with("data:") {
-            ("(uploaded file)".to_owned(), Some(saved))
+            (dc_intl::tr("(uploaded file)").to_owned(), Some(saved))
         } else {
             (saved, None)
         };
@@ -835,8 +835,8 @@ impl Root {
             "jpg" | "jpeg" => "image/jpeg",
             "gif" | "webp" => {
                 self.put_app_toast(
-                    "GIFs/WebP must be added via URL. Imgur, GitHub, Tenor, Giphy and Discord links work without extra \
-                     setup."
+                    dc_intl::tr("GIFs/WebP must be added via URL. Imgur, GitHub, Tenor, Giphy and Discord links work without extra \
+                     setup.")
                         .to_owned(),
                     false,
                     cx,
@@ -867,7 +867,7 @@ impl Root {
                 });
                 if let Some(editor) = editor {
                     editor.update(cx, |editor, cx| {
-                        editor.set_text("(uploaded file)");
+                        editor.set_text(dc_intl::tr("(uploaded file)"));
                         cx.notify();
                     });
                 }
@@ -1003,7 +1003,7 @@ impl Root {
                             .flex_col()
                             .items_center()
                             .gap(px(6.))
-                            .child(label("Local"))
+                            .child(label(dc_intl::tr("Local")))
                             .child(avatar(local_image, active)),
                     ),
             )
@@ -1014,7 +1014,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Enter PNG/GIF URL"),
+                    .child(dc_intl::tr("Enter PNG/GIF URL")),
             )
             .child(
                 div()
@@ -1051,7 +1051,7 @@ impl Root {
                             .bg(gpui::hsla(0.65, 0.8, 0.6, 0.1))
                     })
                     .child(
-                        "⬆ Drag an image or click to upload (for GIFs or WebP use a URL instead)",
+                        dc_intl::tr("⬆ Drag an image or click to upload (for GIFs or WebP use a URL instead)"),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.userpfp_choose(cx)))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -1078,7 +1078,7 @@ impl Root {
         ));
         let spec = modal::Spec {
             id: "userpfp-dialog",
-            title: SharedString::from("Custom Avatar"),
+            title: SharedString::from(dc_intl::tr("Custom Avatar")),
             subtitle: None,
             body: Some(body),
             buttons,
@@ -1125,18 +1125,18 @@ impl Root {
                     .bg(color("--background-feedback-mod-info"))
                     .text_size(px(14.))
                     .text_color(color("--text-default"))
-                    .child("Using the set avatar feature is local only meaning only you see it change."),
+                    .child(dc_intl::tr("Using the set avatar feature is local only meaning only you see it change.")),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("userpfp-join", "Join UserPFP Server", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.follow_link(INVITE_LINK, "Join UserPFP Server", cx))),
+                        button("userpfp-join", dc_intl::tr("Join UserPFP Server"), true)
+                            .on_click(cx.listener(|this, _, _, cx| this.follow_link(INVITE_LINK, dc_intl::tr("Join UserPFP Server"), cx))),
                     )
                     .child(
-                        button("userpfp-support", "Support UserPFP here ♥", false)
+                        button("userpfp-support", dc_intl::tr("Support UserPFP here ♥"), false)
                             .on_click(cx.listener(|_, _, _, cx| cx.open_url(DONATION_URL))),
                     ),
             )

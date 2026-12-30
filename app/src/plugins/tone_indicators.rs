@@ -89,7 +89,7 @@ pub(crate) fn lookup_indicator(tag: &str, custom: &BTreeMap<String, String>) -> 
     DEFAULT_INDICATORS
         .iter()
         .find(|(k, _)| *k == lower || *k == alias)
-        .map(|(_, v)| (*v).to_owned())
+        .map(|(_, v)| dc_intl::tr(v).to_owned())
 }
 
 fn is_token_boundary_after(rest: &str, after: usize) -> bool {

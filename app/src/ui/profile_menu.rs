@@ -558,7 +558,7 @@ impl Root {
                     rows.push(
                         self.profile_row(
                             "cancel-friend-request",
-                            super::plugin_hooks::CANCEL_FRIEND_REQUEST.into(),
+                            dc_intl::tr(super::plugin_hooks::CANCEL_FRIEND_REQUEST).into(),
                             false,
                             false,
                             cx,
@@ -711,7 +711,7 @@ impl Root {
         let cancel = relationship == Some(RELATIONSHIP_OUTGOING)
             && super::plugin_hooks::cancel_friend_request();
         let tip = if cancel {
-            super::plugin_hooks::CANCEL_FRIEND_REQUEST
+            dc_intl::tr(super::plugin_hooks::CANCEL_FRIEND_REQUEST)
         } else {
             tip
         };

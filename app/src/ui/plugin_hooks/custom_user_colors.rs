@@ -236,23 +236,23 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "custom-user-colors-modal",
-                title: "Set Custom Color".into(),
+                title: dc_intl::tr("Set Custom Color").into(),
                 subtitle: Some(
                     div()
                         .text_color(color("--text-muted"))
-                        .child(format!("Pick a hex color for {title}"))
+                        .child(dc_intl::msg!("plugin.custom-user-colors.pick-a-hex-color-for", title = title))
                         .into_any_element(),
                 ),
                 body: Some(body.into_any_element()),
                 buttons: vec![
                     modal::button(
                         "custom-color-clear",
-                        "Reset Color",
+                        dc_intl::tr("Reset Color"),
                         Tone::CriticalSecondary,
                         move |this, _, cx| {
                             set_color_hex(target_id, None);
                             close();
-                            this.put_app_toast("Custom color cleared.".to_owned(), true, cx);
+                            this.put_app_toast(dc_intl::tr("Custom color cleared.").to_owned(), true, cx);
                         },
                     ),
                     modal::button(
@@ -266,7 +266,7 @@ impl Root {
                     ),
                     modal::button(
                         "custom-color-save",
-                        "Save Color",
+                        dc_intl::tr("Save Color"),
                         if valid {
                             Tone::Primary
                         } else {
@@ -282,7 +282,7 @@ impl Root {
                                 && set_color_hex(target_id, Some(&raw)).is_some()
                             {
                                 close();
-                                this.put_app_toast("Saved custom color.".to_owned(), true, cx);
+                                this.put_app_toast(dc_intl::tr("Saved custom color.").to_owned(), true, cx);
                             }
                         },
                     ),

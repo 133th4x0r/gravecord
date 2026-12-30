@@ -90,7 +90,7 @@ pub(super) fn discord_flag_badges(flags: u64) -> Vec<(&'static str, &'static str
     DISCORD_BADGES
         .iter()
         .filter(|(bit, _, _)| (flags & (1u64 << bit)) != 0)
-        .map(|(_, label, hash)| (*label, *hash))
+        .map(|(_, label, hash)| (dc_intl::tr(label), *hash))
         .collect()
 }
 
@@ -233,7 +233,7 @@ impl Root {
                         .truncate()
                         .text_size(px(14.))
                         .text_color(color("--text-strong"))
-                        .child(format!("{title} (order {pos})")),
+                        .child(dc_intl::msg!("plugin.show-badges-in-chat.order", title = title, pos = pos)),
                 )
                 .child(
                     div()
@@ -265,14 +265,14 @@ impl Root {
             .gap(px(8.))
             .child(row(
                 "sbic-toggle-profile",
-                "Discord Profile Badges",
+                dc_intl::tr("Discord Profile Badges"),
                 "showDiscordProfile",
                 profile_on,
                 p_pos,
             ))
             .child(row(
                 "sbic-toggle-nitro",
-                "Discord Nitro Badge (when profile cached)",
+                dc_intl::tr("Discord Nitro Badge (when profile cached)"),
                 "showDiscordNitro",
                 nitro_on,
                 n_pos,

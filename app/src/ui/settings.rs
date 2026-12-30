@@ -655,7 +655,7 @@ pub(super) fn mask_email(email: &str) -> String {
 
 /// `G7zwOk`: "{count} device" or "{count} devices".
 fn devices(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "device" } else { "devices" })
+    dc_intl::msg!("G7zwOk", count = count)
 }
 
 /// The add-game popout's buttons (module 158935 `fv`): the settings button, secondary or primary.

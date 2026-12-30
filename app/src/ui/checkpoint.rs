@@ -2718,15 +2718,11 @@ pub(crate) fn format_v2025_voice(minutes: u64) -> String {
     }
 }
 
-/// Official `407905.js` (`XF`): formats UTC peak hour as readable hour string.
+/// Official `407905.js` (`XF`): the peak hour as the language writes the time, without blanks.
 pub(crate) fn format_peak_hour(hour_utc: u32) -> String {
-    let h = hour_utc % 24;
-    match h {
-        0 => "12:00AM UTC".to_owned(),
-        1..=11 => format!("{h}:00AM UTC"),
-        12 => "12:00PM UTC".to_owned(),
-        _ => format!("{}:00PM UTC", h - 12),
-    }
+    let time = chrono::NaiveTime::from_hms_opt(hour_utc % 24, 0, 0).unwrap_or_default();
+    let words: String = super::timestamps::time_words(time).split_whitespace().collect();
+    format!("{words} UTC")
 }
 
 /// Parsed V2026 chat share card payload (`819648.js` `q6`, with fallback for legacy nested shapes).
@@ -6711,7 +6707,7 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(black)
-                            .child("LVL")
+                            .child(dc_intl::tr("LVL"))
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -11577,6 +11573,30 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// A message the catalog has is read there in every language; the texts it leaves out are English or Turkish. The
+    /// language is the whole process's, so the check runs in one of its own.
+    #[test]
+    fn the_messages_of_the_catalog_follow_any_language() {
+        const CHILD: &str = "GRAVECORD_TEST_CHECKPOINT_LANGUAGE";
+        const NAME: &str = "the_messages_of_the_catalog_follow_any_language";
+        assert_eq!(cp_fmt("i5nVyC", &[("count", "1,234")]), "1,234 hours");
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        dc_intl::install("lt", &["{\"y4M1na\":[\"Santrauka\"]}"]).unwrap();
+        dc_intl::set_locale("lt");
+        assert_eq!(cp_str("y4M1na"), "Santrauka");
+        assert_eq!(cp_str("UjtEWE"), "Launch Checkpoint");
     }
 
     #[test]

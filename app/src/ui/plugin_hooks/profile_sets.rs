@@ -78,7 +78,7 @@ impl Root {
             let mut e = Editor::new(editor_style(), cx);
             e.set_keeps_text(true);
             e.set_single_line(true);
-            e.set_placeholder("Preset name (e.g. Work, Weekend)...".to_owned());
+            e.set_placeholder(dc_intl::tr("Preset name (e.g. Work, Weekend)...").to_owned());
             e
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
@@ -126,7 +126,7 @@ impl Root {
             upsert_preset(st.store.scopes.entry(skey).or_default(), preset);
             persist(&st.store);
         });
-        self.put_app_toast(format!("Saved profile preset \"{name}\"."), true, cx);
+        self.put_app_toast(dc_intl::msg!("plugin.profile-sets.saved-profile-preset", name = name), true, cx);
         cx.notify();
     }
 
@@ -157,10 +157,10 @@ impl Root {
                         .text_size(px(12.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-muted"))
-                        .child(format!("PROFILE SETS ({})", presets.len())),
+                        .child(dc_intl::msg!("plugin.profile-sets.profile-sets", presets = presets.len())),
                 )
                 .child(
-                    super::action_chip("ps-save-current", "Save Preset", true, false).on_click(
+                    super::action_chip("ps-save-current", dc_intl::tr("Save Preset"), true, false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.open_profile_sets_save_modal(guild_id, cx);
                         }),
@@ -172,7 +172,7 @@ impl Root {
                 div()
                     .text_size(px(12.))
                     .text_color(color("--text-muted"))
-                    .child("No saved presets for this profile yet."),
+                    .child(dc_intl::tr("No saved presets for this profile yet.")),
             );
         } else {
             box_div = box_div.child(div().flex().flex_col().gap(px(6.)).children(
@@ -245,7 +245,7 @@ impl Root {
                                 .child(
                                     super::action_chip(
                                         SharedString::from(format!("ps-load-{idx}")),
-                                        "Load",
+                                        dc_intl::tr("Load"),
                                         true,
                                         false,
                                     )
@@ -299,9 +299,7 @@ impl Root {
                 div()
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
-                    .child(format!(
-                        "{total} saved preset(s). Open Edit Profiles to save or load presets."
-                    )),
+                    .child(dc_intl::msg!("plugin.profile-sets.saved-preset-s-open-edit-profiles", total = total)),
             )
             .child(
                 super::action_chip("ps-open-editor", dc_intl::tr("Edit Profiles"), false, false).on_click(
@@ -320,9 +318,9 @@ impl Root {
             let editor = prompt.editor.clone();
             let card = plugin_modal::shell("profile-sets-modal", 380.)
                 .child(plugin_modal::header(
-                    "Save Profile Preset",
+                    dc_intl::tr("Save Profile Preset"),
                     Some(
-                        "Saves display name, pronouns, bio, colors, avatar, and banner locally."
+                        dc_intl::tr("Saves display name, pronouns, bio, colors, avatar, and banner locally.")
                             .to_owned(),
                     ),
                     cx.listener(|_, _, _, cx| {

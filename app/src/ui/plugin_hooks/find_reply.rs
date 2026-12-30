@@ -131,7 +131,7 @@ impl Root {
             cx.notify();
         } else {
             close();
-            self.put_app_toast("Couldn't find a reply.".to_owned(), false, cx);
+            self.put_app_toast(dc_intl::tr("Couldn't find a reply.").to_owned(), false, cx);
         }
     }
 
@@ -195,7 +195,7 @@ impl Root {
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child(format!("Replies ({current} / {total})")),
+                                .child(dc_intl::msg!("plugin.find-reply.replies", current = current, total = total)),
                         ),
                 )
                 .child(
@@ -214,7 +214,7 @@ impl Root {
                                 .cursor_pointer()
                                 .text_size(px(12.))
                                 .text_color(color("--text-default"))
-                                .child("Prev")
+                                .child(dc_intl::tr("Prev"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.step_reply_navigator(-1, cx);
                                 })),

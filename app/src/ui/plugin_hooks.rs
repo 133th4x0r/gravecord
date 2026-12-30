@@ -529,7 +529,7 @@ pub(super) fn with_user_url_row(
         items.push(super::context_menu::Entry::Row(
             super::context_menu::Row::new(
                 super::context_menu::Act::CopyLink,
-                "Copy User URL".to_owned(),
+                dc_intl::tr("Copy User URL").to_owned(),
             )
             .icon("menu_copy_message_link"),
         ));
@@ -627,7 +627,7 @@ pub(super) fn with_copy_emoji_markdown_row(
         items.push(super::context_menu::Entry::Row(
             super::context_menu::Row::new(
                 super::context_menu::Act::PluginCopyEmojiMarkdown,
-                "Copy Emoji Markdown".to_owned(),
+                dc_intl::tr("Copy Emoji Markdown").to_owned(),
             )
             .icon("menu_copy_text"),
         ));
@@ -680,7 +680,7 @@ pub(super) fn with_user_mention_row(
     if user.is_some() && !crate::plugins::bypassed() && crate::plugin_on!("CopyUserMention") {
         let mut row = super::context_menu::Row::new(
             super::context_menu::Act::PluginCopyUserMention,
-            "Copy User Mention".to_owned(),
+            dc_intl::tr("Copy User Mention").to_owned(),
         )
         .icon("plugin_mention");
         row.trailing = Some("plugin_mention");
@@ -1442,7 +1442,7 @@ impl super::Root {
                 gpui::div()
                     .text_size(gpui::px(14.))
                     .text_color(gpui::white())
-                    .child(search_fix::NOTE)
+                    .child(dc_intl::tr(search_fix::NOTE))
                     .into_any_element(),
             ),
             "ClipsEnhancements" => Some(
@@ -1459,7 +1459,7 @@ impl super::Root {
                     .hover(|style| style.bg(super::color("--control-primary-background-hover")))
                     .text_size(gpui::px(14.))
                     .text_color(super::color("--control-primary-text-default"))
-                    .child("Change FPS and duration options in Clips settings!")
+                    .child(dc_intl::tr("Change FPS and duration options in Clips settings!"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings_section("Clips", cx)))
                     .into_any_element(),
             ),

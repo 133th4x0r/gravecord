@@ -99,7 +99,7 @@ fn sub_embeds(message: &Message) -> Vec<(String, Vec<SubEmbed>)> {
                         .map(str::trim)
                         .filter(|text| !text.is_empty())
                 })
-                .map_or_else(|| format!("Embed {}", index + 1), str::to_owned);
+                .map_or_else(|| dc_intl::msg!("plugin.better-forwards.embed", index = index + 1), str::to_owned);
             let images: Vec<&dc_state::EmbedMedia> = if embed.images.is_empty() {
                 embed.image.iter().collect()
             } else {
@@ -115,18 +115,22 @@ fn sub_embeds(message: &Message) -> Vec<(String, Vec<SubEmbed>)> {
                     };
                     tags.push((
                         id,
-                        format!(
-                            "{}Image {count}({} x {})",
-                            if at == 0 { "Embed + " } else { "" },
-                            image.width,
-                            image.height
+                        dc_intl::msg!(
+                            if at == 0 {
+                                "plugin.better-forwards.embed-image"
+                            } else {
+                                "plugin.better-forwards.image"
+                            },
+                            count = count,
+                            width = image.width,
+                            height = image.height
                         ),
                         at == 0,
                     ));
                     id += 1;
                 }
             } else if embed.video.is_some() {
-                tags.push((id, "Embed + Video".to_owned(), true));
+                tags.push((id, dc_intl::tr("Embed + Video").to_owned(), true));
                 id += 1;
             } else {
                 tags.push((id, dc_intl::tr("Embed").to_owned(), true));
@@ -516,7 +520,7 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(super::super::color("--text-default"))
-                                .child("Forward everything"),
+                                .child(dc_intl::tr("Forward everything")),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             CHOICE.with(|choice| {
@@ -542,7 +546,7 @@ impl Root {
                 .child(self.with_tip(
                     "bf-everything-tip",
                     Tip::text(
-                        "Message text will not be forwarded when this option is disabled",
+                        dc_intl::tr("Message text will not be forwarded when this option is disabled"),
                         Side::Top,
                     ),
                     info,

@@ -252,9 +252,49 @@ fn row(title: impl Into<SharedString>, description: &str, control: impl IntoElem
         .into_any_element()
 }
 
+/// A choice of a plugin setting, with its values filled in.
+fn option_text(name: &'static str) -> SharedString {
+    if plugins::is_word(name) { plugins::word(name).into() } else { crate::ui::message_text::filled(name) }
+}
+
+/// Whether `text` or its message in the chosen language has `query` in it, ignoring case.
+fn reads(text: &'static str, query: &str) -> bool {
+    text.to_lowercase().contains(&query.to_lowercase())
+        || dc_intl::lowercase(dc_intl::tr(text)).contains(&dc_intl::lowercase(query))
+}
+
+/// What a plugin's card, tags and settings say in the chosen language, in small letters and a line each. Every frame
+/// of a search reads all of them, so they are kept until the language changes.
+fn shown_texts(def: &Def) -> Rc<str> {
+    thread_local! {
+        static TEXTS: RefCell<(u64, HashMap<&'static str, Rc<str>>)> = RefCell::default();
+    }
+    TEXTS.with_borrow_mut(|(generation, texts)| {
+        if *generation != dc_intl::generation() {
+            *generation = dc_intl::generation();
+            texts.clear();
+        }
+        let made = || {
+            let tags = plugins::tags_for(def.id).iter().map(|tag| tag.label());
+            let settings = def
+                .settings
+                .iter()
+                .flat_map(|setting| [setting.label, setting.description]);
+            let lines: Vec<String> = std::iter::once(def.description)
+                .chain(tags)
+                .chain(settings)
+                .map(|text| dc_intl::lowercase(plugins::word(text)))
+                .collect();
+            lines.join("\n").into()
+        };
+        texts.entry(def.id).or_insert_with(made).clone()
+    })
+}
+
 /// The settings that the plugin search matches: name (including compact/acronym), description, authors, tags, and
-/// setting labels, ignoring case.
+/// setting labels, ignoring case. Descriptions, tags and settings are found by their English and by their shown text.
 fn matches(def: &Def, query: &str) -> bool {
+    let shown = dc_intl::lowercase(query.trim());
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
@@ -281,7 +321,8 @@ fn matches(def: &Def, query: &str) -> bool {
         || def
             .settings
             .iter()
-            .any(|setting| found(setting.label) || found(setting.description))
+            .any(|setting| found(plugins::word_in_english(setting.label)) || found(setting.description))
+        || (dc_intl::locale() != dc_intl::DEFAULT_LOCALE && shown_texts(def).contains(&shown))
 }
 
 fn filter_plugins(
@@ -457,7 +498,7 @@ impl Root {
             .mods
             .search
             .as_ref()
-            .map(|editor| editor.read(cx).text().trim().to_lowercase())
+            .map(|editor| editor.read(cx).text().trim().to_owned())
             .unwrap_or_default()
     }
 
@@ -466,7 +507,7 @@ impl Root {
             .mods
             .tag_search
             .as_ref()
-            .map(|editor| editor.read(cx).text().trim().to_lowercase())
+            .map(|editor| editor.read(cx).text().trim().to_owned())
             .unwrap_or_default()
     }
 
@@ -1119,9 +1160,7 @@ impl Root {
                 let matched_tags: Vec<PluginTag> = PluginTag::ALL
                     .iter()
                     .copied()
-                    .filter(|tag| {
-                        tag_query.is_empty() || tag.label().to_lowercase().contains(tag_query)
-                    })
+                    .filter(|tag| tag_query.is_empty() || reads(tag.label(), tag_query))
                     .collect();
                 if matched_tags.is_empty() {
                     div()
@@ -1485,7 +1524,7 @@ impl Root {
             });
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
-                dc_intl::tr(setting.label),
+                plugins::word(setting.label),
                 &crate::ui::message_text::filled(setting.description),
                 render::plugin_switch(
                     SharedString::from(format!("plugin-setting-{id}-{key}")),
@@ -1537,7 +1576,7 @@ impl Root {
                     format!("{current}")
                 };
                 row(
-                    dc_intl::tr(setting.label),
+                    plugins::word(setting.label),
                     dc_intl::tr(setting.description),
                     div()
                         .flex()
@@ -1560,7 +1599,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(label(dc_intl::tr(setting.label)))
+                .child(label(plugins::word(setting.label)))
                 .child(subtle(crate::ui::message_text::filled(setting.description)))
                 .child(div().flex().flex_col().gap(px(4.)).children(
                     options.iter().enumerate().map(|(index, (name, lit))| {
@@ -1591,7 +1630,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child(crate::ui::message_text::filled(name)),
+                                    .child(option_text(name)),
                             )
                     }),
                 ))
@@ -1602,7 +1641,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(label(dc_intl::tr(setting.label)))
+                    .child(label(plugins::word(setting.label)))
                     .child(subtle(crate::ui::message_text::filled(setting.description)))
                     .children(field.map(|editor| {
                         let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
@@ -1630,7 +1669,7 @@ impl Root {
             } => self.list_setting_editor(
                 id,
                 key,
-                dc_intl::tr(setting.label),
+                plugins::word(setting.label),
                 dc_intl::tr(setting.description),
                 fields,
                 *trailing_empty,
@@ -1832,7 +1871,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(dc_intl::tr(field.label)),
+                                            .child(plugins::word(field.label)),
                                     )
                                 })
                                 .child(
@@ -1869,7 +1908,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(dc_intl::tr(field.label)),
+                                            .child(plugins::word(field.label)),
                                     )
                                 })
                                 .child(div().flex().flex_col().gap(px(4.)).children(
@@ -1917,7 +1956,7 @@ impl Root {
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-default"))
-                                                    .child(dc_intl::tr(opt_name)),
+                                                    .child(plugins::word(opt_name)),
                                             )
                                     }),
                                 )),
@@ -1928,7 +1967,7 @@ impl Root {
                         let stored_for_switch = stored_rows.clone();
                         let field_key = field.key;
                         card = card.child(row(
-                            dc_intl::tr(field.label),
+                            plugins::word(field.label),
                             dc_intl::tr(field.description),
                             render::plugin_switch(
                                 SharedString::from(format!(
@@ -2442,7 +2481,7 @@ fn list_row_title(
             && let ListFieldKind::Select { options, .. } = field.kind
             && let Some((label, _)) = options.iter().find(|(_, lit)| lit.matches(key_val))
         {
-            return crate::ui::message_text::filled(label).to_string();
+            return option_text(label).to_string();
         }
         if let Some(text) = key_val.as_str()
             && !text.is_empty()
@@ -2535,6 +2574,61 @@ mod tests {
         let bf = plugins::def("BetterFolders").unwrap();
         assert!(matches(bf, "better folders"));
         assert!(matches(bf, "bf"));
+    }
+
+    /// The search finds a plugin by what its card says in the chosen language, and still by its English. The language
+    /// is the whole process's, so the check runs in one of its own.
+    #[test]
+    fn the_search_reads_the_chosen_language() {
+        const CHILD: &str = "GRAVECORD_TEST_PLUGIN_SEARCH_LANGUAGE";
+        const NAME: &str = "the_search_reads_the_chosen_language";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let def = plugins::def("StickerBlocker").unwrap();
+        assert!(!matches(def, "engellenen"));
+        dc_intl::set_locale("tr");
+        assert!(matches(def, "engellenen \u{e7}\u{131}kartmalar"));
+        assert!(matches(def, "ENGELLENEN \u{c7}IKARTMALAR"));
+        assert!(matches(def, "blocked stickers"));
+        assert!(!matches(def, "g\u{f6}rev kutucuklar\u{131}"));
+        assert!(reads("Any", "any"));
+        dc_intl::set_locale(dc_intl::DEFAULT_LOCALE);
+        assert!(!matches(def, "engellenen"));
+        // Every description has a Turkish text of its own, so none is left in English.
+        dc_intl::set_locale("tr");
+        let left: Vec<&str> = plugins::DEFS
+            .iter()
+            .filter(|def| !def.description.is_empty() && dc_intl::tr(def.description) == def.description)
+            .map(|def| def.id)
+            .collect();
+        assert_eq!(left, Vec::<&str>::new());
+        // A word that Discord has in another sense stands in the registry as a key, and is found by both its texts.
+        assert_eq!(plugins::word("word.delete-key"), "Delete");
+        assert_eq!(plugins::word("Delete"), "Sil");
+        assert_eq!(option_text("word.watching"), "\u{130}zliyor");
+        assert_eq!(plugins::word_in_english("word.watching"), "Watching");
+        let bypass = plugins::def("BypassStatus").unwrap();
+        assert!(matches(bypass, "guilds") && matches(bypass, "sunucular"));
+        let labels = plugins::DEFS.iter().flat_map(|def| def.settings).flat_map(|setting| {
+            let options = match &setting.kind {
+                Kind::Select { options, .. } => *options,
+                _ => &[],
+            };
+            options.iter().map(|(name, _)| *name).chain([setting.label])
+        });
+        for label in labels.filter(|label| plugins::is_word(label)) {
+            assert_ne!(plugins::word_in_english(label), label);
+            assert_ne!(plugins::word(label), "", "{label}");
+        }
     }
 
     #[test]

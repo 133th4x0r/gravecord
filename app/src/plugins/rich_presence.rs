@@ -705,7 +705,7 @@ pub fn parse_jellyfin_activity(
             if ep_short {
                 format!("S{s:02}E{e:02}")
             } else {
-                dc_intl::msg!("zmi5IM", seasonNum = s, episodeNum = e)
+                format!("Season {s}, Episode {e}")
             }
         }
         ("Audio", _, _) => item["Artists"]

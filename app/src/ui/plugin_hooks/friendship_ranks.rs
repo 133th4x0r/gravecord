@@ -70,8 +70,8 @@ impl Root {
             .map(|u| u.display_name().to_owned())
             .unwrap_or_else(|| user.to_string());
         let modal_data = RankModal {
-            title: rank.title,
-            description: rank.description,
+            title: dc_intl::tr(rank.title),
+            description: dc_intl::tr(rank.description),
             days,
             since,
             rgb: rank.rgb,
@@ -137,8 +137,8 @@ impl Root {
             .map(|u| u.display_name().to_owned())
             .unwrap_or_else(|| author_id.to_string());
         let modal_data = RankModal {
-            title: rank.title,
-            description: rank.description,
+            title: dc_intl::tr(rank.title),
+            description: dc_intl::tr(rank.description),
             days,
             since,
             rgb: rank.rgb,
@@ -170,7 +170,7 @@ impl Root {
             self.with_tip(
                 format!("chat-friend-rank-tip-{message_id}"),
                 Tip::body(
-                    Body::Text(format!("{} — {} days", rank.title, days).into()),
+                    Body::Text(dc_intl::msg!("plugin.friendship-ranks.days", title = dc_intl::tr(rank.title), days = days).into()),
                     Side::Top,
                 ),
                 pill,
@@ -189,14 +189,11 @@ impl Root {
             .iter()
             .rev()
             .find(|tier| tier.min_days > modal.days)
-            .map(|tier| format!("Next tier: {} at {} days", tier.title, tier.min_days))
-            .unwrap_or_else(|| "Highest tier unlocked".to_owned());
+            .map(|tier| dc_intl::msg!("plugin.friendship-ranks.next-tier-at-days", title = dc_intl::tr(tier.title), days = tier.min_days))
+            .unwrap_or_else(|| dc_intl::tr("Highest tier unlocked").to_owned());
         let subtitle = match &modal.since {
-            Some(since) => format!(
-                "Friends with {} for {} days (since {})",
-                modal.friend_name, modal.days, since
-            ),
-            None => format!("Friends with {} for {} days", modal.friend_name, modal.days),
+            Some(since) => dc_intl::msg!("plugin.friendship-ranks.friends-with-for-days-since", name = modal.friend_name, days = modal.days, since = since),
+            None => dc_intl::msg!("plugin.friendship-ranks.friends-with-for-days", name = modal.friend_name, days = modal.days),
         };
         let card = div()
             .id("friendship-rank-modal")

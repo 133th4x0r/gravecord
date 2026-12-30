@@ -344,7 +344,7 @@ impl Runtime {
 fn without_content(notice: Notice) -> Notice {
     Notice {
         title: "gravecord".to_owned(),
-        body: "New notification".to_owned(),
+        body: dc_intl::tr("New notification").to_owned(),
         ..notice
     }
 }

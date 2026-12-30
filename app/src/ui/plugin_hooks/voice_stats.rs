@@ -406,7 +406,7 @@ impl Root {
             .line_height(px(16.))
             .font_weight(FontWeight(if sidebar { 600. } else { 500. }))
             .text_color(if sidebar { strong } else { text })
-            .child("Voice Time");
+            .child(dc_intl::tr("Voice Time"));
         let value = div()
             .text_size(px(14.))
             .line_height(px(18.))

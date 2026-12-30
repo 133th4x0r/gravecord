@@ -229,26 +229,30 @@ impl Root {
             pieces.push(self.piece(&plain("\n".to_owned()), muted, size, 400., emoji));
         }
         let gap = if translation.note_below { "" } else { " " };
-        let name = translation.language;
-        pieces.push(self.piece(
-            &plain(format!("{gap}(translated from {name} - ")),
-            muted,
-            size,
-            400.,
-            emoji,
-        ));
-        let dismiss_at = pieces.len();
-        // `.eq-trans-dismiss`: the link colour, underlined on hover and focus.
-        let mut dismiss = self.piece(
-            &plain(dc_intl::tr("Dismiss").to_owned()),
-            super::super::color("--text-link").into(),
-            size,
-            400.,
-            emoji,
-        );
-        dismiss.hover_underline = true;
-        pieces.push(dismiss);
-        pieces.push(self.piece(&plain(")".to_owned()), muted, size, 400., emoji));
+        if !gap.is_empty() {
+            pieces.push(self.piece(&plain(gap.to_owned()), muted, size, 400., emoji));
+        }
+        let mut dismiss_at = usize::MAX;
+        for (text, tag) in dc_intl::format_runs(
+            "plugin.translate-plus.translated",
+            &[("name", translation.language.into())],
+        ) {
+            if tag.is_none() {
+                pieces.push(self.piece(&plain(text), muted, size, 400., emoji));
+                continue;
+            }
+            dismiss_at = pieces.len();
+            // `.eq-trans-dismiss`: the link colour, underlined on hover and focus.
+            let mut dismiss = self.piece(
+                &plain(text),
+                super::super::color("--text-link").into(),
+                size,
+                400.,
+                emoji,
+            );
+            dismiss.hover_underline = true;
+            pieces.push(dismiss);
+        }
         let dismiss = translation.dismiss;
         let root = cx.weak_entity();
         div()

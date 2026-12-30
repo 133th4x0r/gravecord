@@ -63,11 +63,10 @@ pub(crate) enum ImportError {
 impl std::fmt::Display for ImportError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ImportError::NotABackup => formatter.write_str("This file is not a plugin backup."),
-            ImportError::NewerVersion(version) => write!(
-                formatter,
-                "This backup was made by a newer version (format {version})."
-            ),
+            ImportError::NotABackup => formatter.write_str(dc_intl::tr("This file is not a plugin backup.")),
+            ImportError::NewerVersion(version) => {
+                formatter.write_str(&dc_intl::msg!("plugin.backup.newer", version = version))
+            }
         }
     }
 }
@@ -142,7 +141,7 @@ pub(crate) fn import(state: &mut State, file: &Value) -> Result<Report, ImportEr
             .and_then(Value::as_array)
             .is_some_and(|links| !links.is_empty())
     {
-        report.skipped.push("Quick CSS and themes");
+        report.skipped.push(dc_intl::tr("Quick CSS and themes"));
     }
     if let Some(store) = file.get("dataStore") {
         // The data store is a list of `[key, value]`. One key is read, by name: VoiceStats' totals (user ids and
@@ -164,7 +163,7 @@ pub(crate) fn import(state: &mut State, file: &Value) -> Result<Report, ImportEr
         }) {
             report
                 .skipped
-                .push("plugin data (logs and other services' logins)");
+                .push(dc_intl::tr("plugin data (logs and other services' logins)"));
         }
     }
     report.ported.sort_unstable();

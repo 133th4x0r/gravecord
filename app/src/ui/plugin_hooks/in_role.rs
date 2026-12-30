@@ -123,7 +123,7 @@ impl Root {
         let role_name = guild
             .and_then(|g| g.roles.get(&current.role_id))
             .cloned()
-            .unwrap_or_else(|| "Unknown Role".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Unknown Role").to_owned());
         let role_color = guild
             .and_then(|g| g.role_info.get(&current.role_id))
             .map_or(0, |info| info.color);
@@ -150,7 +150,7 @@ impl Root {
                 div()
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
-                    .child(format!("({} loaded)", current.members.len())),
+                    .child(dc_intl::msg!("plugin.in-role.loaded", members = current.members.len())),
             );
 
         let list = if current.members.is_empty() {
@@ -161,7 +161,7 @@ impl Root {
                 .justify_center()
                 .text_size(px(14.))
                 .text_color(color("--text-muted"))
-                .child("No loaded members hold this role.")
+                .child(dc_intl::tr("No loaded members hold this role."))
                 .into_any_element()
         } else {
             div()
@@ -251,7 +251,7 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "plugin-in-role-modal",
-                title: "Members in Role".into(),
+                title: dc_intl::tr("Members in Role").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![modal::button(

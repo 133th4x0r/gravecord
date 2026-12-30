@@ -668,7 +668,7 @@ pub fn read_import(path: &Path) -> anyhow::Result<(String, String)> {
     let meta = std::fs::metadata(path)?;
     anyhow::ensure!(
         meta.is_file() && meta.len() <= 8 * 1024 * 1024,
-        "Choose a CSS file up to 8 MB."
+        dc_intl::tr("Choose a CSS file up to 8 MB.")
     );
     let css = std::fs::read_to_string(path)?;
     Ok((slug.to_owned(), css))
@@ -680,7 +680,7 @@ fn validate_css(css: &str) -> anyhow::Result<()> {
         !source.starts_with('<')
             && !source.contains('\0')
             && (source.contains("@import") || (source.contains('{') && source.contains('}'))),
-        "No CSS rules or imports found."
+        dc_intl::tr("No CSS rules or imports found.")
     );
     Ok(())
 }
@@ -692,7 +692,7 @@ pub fn install_local_theme(slug: &str, css: &str, replace: bool) -> anyhow::Resu
     let path = dir.join(&filename);
     anyhow::ensure!(
         replace || !path.try_exists()?,
-        "This file already exists. Manage it in Installed."
+        dc_intl::tr("This file already exists. Manage it in Installed.")
     );
     if replace {
         write_atomic(&path, css.as_bytes())?;
@@ -978,7 +978,7 @@ fn store_data_url(rt: &mut ThemeRuntime, url: &str, path: &Path, kind: &FetchKin
     if !stored {
         rt.failed_urls.insert(
             url.to_owned(),
-            "Embedded asset invalid or too large".to_owned(),
+            dc_intl::tr("Embedded asset invalid or too large").to_owned(),
         );
     }
 }
@@ -1719,7 +1719,7 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
                     out.push(bytes);
                 } else {
                     rt.failed_urls
-                        .insert(at.face.url.clone(), "Cached font decode failed".to_owned());
+                        .insert(at.face.url.clone(), dc_intl::tr("Cached font decode failed").to_owned());
                     let _ = std::fs::remove_file(path);
                 }
             }
@@ -1831,7 +1831,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
     let Some(data) = bytes.filter(|b| !b.is_empty()) else {
         rt.failed_urls.insert(
             url.to_owned(),
-            err.unwrap_or("Failed to fetch theme asset").to_owned(),
+            err.unwrap_or_else(|| dc_intl::tr("Failed to fetch theme asset")).to_owned(),
         );
         if matches!(kind, FetchKind::Css) {
             css_fetch_failed_locked(rt);
@@ -1850,7 +1850,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
                 rt.set_fetched(true);
             } else {
                 rt.failed_urls
-                    .insert(url.to_owned(), "CSS file invalid or too large".to_owned());
+                    .insert(url.to_owned(), dc_intl::tr("CSS file invalid or too large").to_owned());
                 css_fetch_failed_locked(rt);
             }
         }
@@ -1865,11 +1865,11 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
                     rt.set_fetched(true);
                 } else {
                     rt.failed_urls
-                        .insert(url.to_owned(), "Font decode failed".to_owned());
+                        .insert(url.to_owned(), dc_intl::tr("Font decode failed").to_owned());
                 }
             } else {
                 rt.failed_urls
-                    .insert(url.to_owned(), "Font file too large".to_owned());
+                    .insert(url.to_owned(), dc_intl::tr("Font file too large").to_owned());
             }
         }
         FetchKind::Background => {
@@ -1882,7 +1882,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
                 rt.set_fetched(true);
             } else {
                 rt.failed_urls
-                    .insert(url.to_owned(), "Background image too large".to_owned());
+                    .insert(url.to_owned(), dc_intl::tr("Background image too large").to_owned());
             }
         }
     }

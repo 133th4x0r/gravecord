@@ -65,7 +65,7 @@ fn read_specs_in(state: &State) -> Option<(bool, Vec<BadgeSpec>)> {
             flag("showAnnouncementThreadBadge"),
             text("announcementThreadBadgeLabel"),
             text("announcementThreadBadgeColor"),
-            "News Thread",
+            dc_intl::tr("News Thread"),
         ),
         row(
             11,
@@ -114,7 +114,7 @@ fn read_specs_in(state: &State) -> Option<(bool, Vec<BadgeSpec>)> {
             flag("showNSFWBadge"),
             text("nsfwBadgeLabel"),
             text("nsfwBadgeColor"),
-            "NSFW",
+            dc_intl::tr("NSFW"),
         ),
         row(
             LOCKED_BADGE_ID,

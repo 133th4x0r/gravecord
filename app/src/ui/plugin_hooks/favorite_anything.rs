@@ -52,14 +52,14 @@ fn tabs_when(on: bool) -> Vec<(&'static str, &'static str, Tab)> {
 }
 
 /// `EmptyList` for a search that finds nothing, `Demo`'s two lines for an empty list.
-fn empty_lines(query: &str) -> &'static [&'static str] {
+fn empty_lines(query: &str) -> Vec<&'static str> {
     if query.trim().is_empty() {
-        &[
-            "Click the star to favorite a file.",
-            "Favorite files will show up here!",
+        vec![
+            dc_intl::tr("Click the star to favorite a file."),
+            dc_intl::tr("Favorite files will show up here!"),
         ]
     } else {
-        &["No files match your search."]
+        vec![dc_intl::tr("No files match your search.")]
     }
 }
 
@@ -248,7 +248,7 @@ impl Root {
             let ed = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
                 editor.set_single_line(true);
-                editor.set_placeholder("Search files".to_owned());
+                editor.set_placeholder(dc_intl::tr("Search files").to_owned());
                 editor
             });
             *borrow = Some(ed.clone());
@@ -281,11 +281,11 @@ impl Root {
                 let click_item = item.clone();
                 let show_thumb = item.is_image() || (use_local_thumbs && item.is_video());
                 let kind_badge = if item.is_video() {
-                    "VIDEO"
+                    dc_intl::tr("VIDEO")
                 } else if item.is_image() {
-                    "IMAGE"
+                    dc_intl::tr("IMAGE")
                 } else {
-                    "FILE"
+                    dc_intl::tr("FILE")
                 };
                 div()
                     .id(SharedString::from(format!("fa-picker-row-{idx}")))
@@ -435,7 +435,7 @@ impl Root {
                                 .gap(px(6.))
                                 .text_color(color("--text-muted"))
                                 .text_size(px(13.))
-                                .children(empty_lines(&query).iter().copied())
+                                .children(empty_lines(&query))
                                 .into_any_element(),
                         )
                     } else {

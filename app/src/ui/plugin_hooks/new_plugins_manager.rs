@@ -156,9 +156,9 @@ impl Root {
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
                     .child(if count == 0 {
-                        "All plugins and settings are marked as seen.".to_owned()
+                        dc_intl::tr("All plugins and settings are marked as seen.").to_owned()
                     } else {
-                        format!("{count} new plugin/setting update(s) detected.")
+                        dc_intl::msg!("plugin.new-plugins-manager.new-plugin-setting-update-s-detected", count = count)
                     }),
             )
             .child(
@@ -168,7 +168,7 @@ impl Root {
                     .gap(px(6.))
                     .when(count > 0, |row| {
                         row.child(
-                            super::action_chip("npm-review", "Review New", true, false).on_click(
+                            super::action_chip("npm-review", dc_intl::tr("Review New"), true, false).on_click(
                                 cx.listener(|_, _, _, cx| {
                                     UI.with(|c| c.borrow_mut().modal_open = true);
                                     cx.notify();
@@ -177,7 +177,7 @@ impl Root {
                         )
                     })
                     .child(
-                        super::action_chip("npm-reset", "Mark All Seen", false, false).on_click(
+                        super::action_chip("npm-reset", dc_intl::tr("Mark All Seen"), false, false).on_click(
                             cx.listener(|_, _, _, cx| {
                                 acknowledge_all();
                                 cx.notify();
@@ -200,9 +200,9 @@ impl Root {
         let state = plugins::snapshot();
         let card = plugin_modal::shell("new-plugins-modal", 460.)
             .child(plugin_modal::header(
-                format!("New Plugins and Settings ({})", ids.len()),
+                dc_intl::msg!("plugin.new-plugins-manager.new-plugins-and-settings", ids = ids.len()),
                 Some(
-                    "New plugins have been added since your last visit. Enable any you'd like or continue to dismiss."
+                    dc_intl::tr("New plugins have been added since your last visit. Enable any you'd like or continue to dismiss.")
                         .to_owned(),
                 ),
                 cx.listener(|_, _, _, cx| {

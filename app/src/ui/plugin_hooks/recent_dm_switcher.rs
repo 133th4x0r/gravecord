@@ -242,7 +242,7 @@ impl Root {
         if settings.visual_style == VisualStyle::Toast {
             let name = self.dm_display_title(target);
             let _keep_ms = settings.toast_duration_ms;
-            self.show_success_toast(format!("DM: {name}"), cx);
+            self.show_success_toast(dc_intl::msg!("plugin.recent-dm-switcher.dm", name = name), cx);
         }
         cx.notify();
         true
@@ -404,9 +404,7 @@ impl Root {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(color("--text-muted"))
-                                    .child(format!(
-                                        "Recent DMs • {count_label} • Release Ctrl to switch"
-                                    )),
+                                    .child(dc_intl::msg!("plugin.recent-dm-switcher.recent-dms-release-ctrl-to-switch", count_label = count_label)),
                             ),
                     ),
             )
@@ -430,11 +428,11 @@ impl Root {
             .text_size(px(14.))
             .font_weight(FontWeight(500.))
             .text_color(color("--white"))
-            .child("Clear RDMS History")
+            .child(dc_intl::tr("Clear RDMS History"))
             .on_click(cx.listener(|this, _, _, cx| {
                 clear();
                 this.recent_dm_cycle = None;
-                this.show_success_toast("Cleared RDMS history".to_owned(), cx);
+                this.show_success_toast(dc_intl::tr("Cleared RDMS history").to_owned(), cx);
                 cx.notify();
             }))
             .into_any_element()

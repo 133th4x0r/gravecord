@@ -177,7 +177,7 @@ impl Root {
         let reason = if is_dm && settings.dms {
             Some(dc_intl::tr("DM"))
         } else if is_mention && settings.mentions {
-            Some(dc_intl::tr("Mention"))
+            Some(dc_intl::t("word.mention"))
         } else if !is_dm && is_friend && settings.friends {
             Some(dc_intl::tr("Friend"))
         } else {
@@ -216,7 +216,7 @@ impl Root {
                         .map(|t| t.name.as_str())
                 })
                 .unwrap_or("channel");
-            format!("{author_name} in #{} ({})", ch_name, guild.name)
+            dc_intl::msg!("plugin.ping-notifications.in", author_name = author_name, ch_name = ch_name, name = guild.name)
         } else {
             format!("{author_name} ({kind_label})")
         };

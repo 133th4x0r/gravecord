@@ -420,7 +420,7 @@ impl Root {
         let light = wanted.theme == LIGHT;
         let preset = match self.custom_wanted() {
             Some(custom) => crate::plugins::quick_theme_switcher::CustomThemePreset {
-                name: format!("Custom {}", chrono::Local::now().format("%H%M%S")),
+                name: dc_intl::msg!("themes.custom-name", time = chrono::Local::now().format("%H%M%S")),
                 colors: custom
                     .colors
                     .iter()

@@ -124,7 +124,7 @@ impl Root {
         Some(
             self.with_tip(
                 "draft-navigator",
-                Tip::text("Draft Navigator", Side::Top),
+                Tip::text(dc_intl::tr("Draft Navigator"), Side::Top),
                 btn,
                 cx,
             )
@@ -148,7 +148,7 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_keeps_text(true);
             editor.set_single_line(true);
-            editor.set_placeholder("Search channels, servers, or draft text".to_owned());
+            editor.set_placeholder(dc_intl::tr("Search channels, servers, or draft text").to_owned());
             editor
         });
         let handle = search.read(cx).focus_handle(cx);
@@ -252,7 +252,7 @@ impl Root {
         DraftEntry {
             channel_id,
             guild_id: None,
-            name: format!("Unknown channel ({channel_id})"),
+            name: dc_intl::msg!("plugin.draft-navigator.unknown-channel", id = channel_id),
             location: "Channel unavailable".to_owned(),
             content,
             timestamp,
@@ -274,13 +274,9 @@ impl Root {
         let total = all.len();
         let results = filter_drafts(all, &query);
         let count_text = if query.trim().is_empty() {
-            format!("{total} {}", if total == 1 { "draft" } else { "drafts" })
+            dc_intl::msg!("plugin.draft-navigator.count", total = total)
         } else {
-            format!(
-                "{} of {total} {}",
-                results.len(),
-                if total == 1 { "draft" } else { "drafts" }
-            )
+            dc_intl::msg!("plugin.draft-navigator.found", shown = results.len(), total = total)
         };
         let rows: Vec<AnyElement> = results
             .iter()
@@ -388,9 +384,9 @@ impl Root {
                     .text_size(px(14.))
                     .text_color(color("--text-muted"))
                     .child(if total == 0 {
-                        "No unsent drafts."
+                        dc_intl::tr("No unsent drafts.")
                     } else {
-                        "No matching drafts."
+                        dc_intl::tr("No matching drafts.")
                     })
                     .into_any_element()
             } else {
@@ -407,7 +403,7 @@ impl Root {
         Some(modal::render_large(
             Spec {
                 id: "draft-navigator-modal",
-                title: "Draft Navigator".into(),
+                title: dc_intl::tr("Draft Navigator").into(),
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![modal::button(
@@ -438,10 +434,10 @@ impl Root {
                 div()
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
-                    .child("Search unsent drafts across servers and DMs."),
+                    .child(dc_intl::tr("Search unsent drafts across servers and DMs.")),
             )
             .child(
-                action_chip("draft-nav-card-open", "Open Draft Navigator", true, false).on_click(
+                action_chip("draft-nav-card-open", dc_intl::tr("Open Draft Navigator"), true, false).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.open_draft_navigator(window, cx);
                     }),

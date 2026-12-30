@@ -167,7 +167,7 @@ impl Root {
         let watermark = cx.new(|cx| {
             let mut editor = Editor::new(super::super::editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder("Watermark text (max 32 characters)".to_owned());
+            editor.set_placeholder(dc_intl::tr("Watermark text (max 32 characters)").to_owned());
             editor.set_text(
                 &text
                     .chars()
@@ -367,8 +367,8 @@ impl Root {
             Some(target.file_name()?.to_string_lossy().into_owned())
         });
         match saved {
-            Some(saved) => self.show_success_toast(format!("Saved {saved} to Downloads"), cx),
-            None => self.put_app_toast(format!("Unable to download {name}"), false, cx),
+            Some(saved) => self.show_success_toast(dc_intl::msg!("plugin.gif-maker.saved-to-downloads", name = saved), cx),
+            None => self.put_app_toast(dc_intl::msg!("plugin.gif-maker.unable-to-download", name = name), false, cx),
         }
     }
 
@@ -498,18 +498,18 @@ impl Root {
             .flex()
             .flex_col()
             .child(preview)
-            .child(switch_row("quoter-gray", "Grayscale", None, gray, true, cx))
+            .child(switch_row("quoter-gray", dc_intl::tr("Grayscale"), None, gray, true, cx))
             .child(switch_row(
                 "quoter-gif",
-                "Save as GIF",
-                Some("Saves/Sends the image as a GIF instead of a PNG"),
+                dc_intl::tr("Save as GIF"),
+                Some(dc_intl::tr("Saves/Sends the image as a GIF instead of a PNG")),
                 gif,
                 true,
                 cx,
             ))
             .child(switch_row(
                 "quoter-watermark",
-                "Show Watermark",
+                dc_intl::tr("Show Watermark"),
                 None,
                 watermark_on,
                 !watermark_on,
@@ -539,7 +539,7 @@ impl Root {
             .into_any_element();
         let spec = modal::Spec {
             id: "quoter-dialog",
-            title: SharedString::from("Catch Them In 4K."),
+            title: SharedString::from(dc_intl::tr("Catch Them In 4K.")),
             subtitle: None,
             body: Some(body),
             buttons: vec![

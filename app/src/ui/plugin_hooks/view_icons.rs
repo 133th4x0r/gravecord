@@ -174,7 +174,7 @@ pub(super) fn insert_group(mut items: Vec<Entry>, rows: &[(Act, &str)]) -> Vec<E
     }
     let mut group: Vec<Entry> = rows
         .iter()
-        .map(|(act, label)| Entry::Row(Row::new(*act, *label).icon("settings_image")))
+        .map(|(act, label)| Entry::Row(Row::new(*act, dc_intl::tr(label)).icon("settings_image")))
         .collect();
     match items
         .iter()

@@ -153,7 +153,7 @@ impl Root {
         let Some(overwrites) = overwrites else {
             DIALOG.with(|cell| {
                 if let Some(d) = cell.borrow_mut().as_mut() {
-                    d.error = Some("The original category no longer exists.".to_owned());
+                    d.error = Some(dc_intl::tr("The original category no longer exists.").to_owned());
                 }
             });
             cx.notify();
@@ -167,7 +167,7 @@ impl Root {
             body: Some(body),
         });
         close();
-        self.put_app_toast("Category created.".to_owned(), true, cx);
+        self.put_app_toast(dc_intl::tr("Category created.").to_owned(), true, cx);
     }
 
     pub(in crate::ui) fn duplicate_category_dialog(
@@ -250,14 +250,14 @@ impl Root {
                                     .text_size(px(15.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-strong"))
-                                    .child("Copy Permissions"),
+                                    .child(dc_intl::tr("Copy Permissions")),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-muted"))
-                                    .child("Copy the original category's permissions to the new category."),
+                                    .child(dc_intl::tr("Copy the original category's permissions to the new category.")),
                             ),
                     )
                     .child(switch(copy_permissions)),

@@ -156,7 +156,7 @@ impl Root {
                                 let payload = encode_profile_colors(p, s);
                                 cx.write_to_clipboard(ClipboardItem::new_string(payload));
                                 this.put_app_toast(
-                                    "Copied 3y3 profile colors.".to_owned(),
+                                    dc_intl::tr("Copied 3y3 profile colors.").to_owned(),
                                     true,
                                     cx,
                                 );
@@ -173,7 +173,7 @@ impl Root {
     ) {
         let encoded = encode_profile_colors(colors[0], colors[1]);
         cx.write_to_clipboard(ClipboardItem::new_string(encoded));
-        self.put_app_toast("Copied 3y3 colors to clipboard.".to_owned(), true, cx);
+        self.put_app_toast(dc_intl::tr("Copied 3y3 colors to clipboard.").to_owned(), true, cx);
     }
 }
 
