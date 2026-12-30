@@ -1692,7 +1692,7 @@ impl Root {
                                                         .justify_between()
                                                         .text_size(px(13.))
                                                         .text_color(color("--text-default"))
-                                                        .child(dc_intl::format("5iud9s", &[("quantity", dc_intl::Arg::Num(boost_count as f64))]))
+                                                        .child(dc_intl::format("5iud9s", &[("quantity", dc_intl::Arg::Num(*boost_count as f64))]))
                                                         .child(boost_price.clone()),
                                                 )
                                                 .child(
