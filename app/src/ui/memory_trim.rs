@@ -570,6 +570,10 @@ impl Root {
         if !self.video_showing(now) {
             trim_gpui_buffers_if_idle(now, self.idle_route(), cx);
         }
+        // What the graphics driver could give back waited while a window was in use.
+        cx.defer(|cx| {
+            cx.trim_waiting_gpu_memory();
+        });
         self.update_power_mode(cx);
     }
 
@@ -1295,8 +1299,8 @@ struct IdleTrimState {
     pending_since: Option<Instant>,
 }
 
-/// Releases high-water GPUI arenas, spare and oversized rendered frame/layout buffers, glyph raster bounds,
-/// and idle platform GPU driver staging memory.
+/// Releases high-water GPUI arenas, spare and oversized rendered frame/layout buffers and glyph raster bounds, and
+/// the graphics driver's idle memory once no window is in use.
 pub(super) fn trim_gpui_buffers(cx: &mut gpui::App) {
     let _step = gpui::turns::step("trim frame buffers", gpui::turns::Detail::None);
     cx.trim_frame_buffers();
