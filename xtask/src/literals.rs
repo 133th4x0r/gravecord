@@ -75,6 +75,11 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
         .flat_map(|(file, source)| scan::untranslated(file, source, &rules, &catalog))
         .filter(|one| kinds.contains(one.kind.letter()))
         .collect();
+    for (file, source) in sources.iter().filter(|(file, _)| file.starts_with(within)) {
+        for literal in scan::misplaced(file, source, &rules) {
+            println!("! {file}:{} {:?} is looked up where nobody reads it", literal.line, literal.text);
+        }
+    }
     if let Some(path) = json {
         let rows: Vec<_> = found
             .iter()

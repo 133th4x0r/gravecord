@@ -2790,7 +2790,7 @@ impl Root {
                 "voice_select_mic",
             ),
             Side::Output => (
-                dc_intl::tr("Speaker"),
+                dc_intl::t("xuYQ0n"),
                 &devices.outputs,
                 &devices.default_output,
                 prefs.output_device(),
@@ -3325,8 +3325,8 @@ impl Root {
                                 // `openUserSettings(SYSTEM_CUSTOM_KEYBINDS_CATEGORY)`.
                                 |this, cx| {
                                     this.open_settings_category(
-                                        dc_intl::tr("System"),
-                                        dc_intl::tr("Custom Keybinds"),
+                                        "System",
+                                        "Custom Keybinds",
                                         cx,
                                     )
                                 },

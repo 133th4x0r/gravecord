@@ -962,7 +962,7 @@ impl Root {
                                             Box::new(move |_, cx| {
                                                 let _ = root.update(cx, |this, cx| {
                                                     this.open_settings_section(
-                                                        dc_intl::tr("Nitro"),
+                                                        "Nitro",
                                                         cx,
                                                     );
                                                 });

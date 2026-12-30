@@ -13543,7 +13543,7 @@ impl Root {
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.open_settings_section(
-                                                            dc_intl::tr("Server Boost"),
+                                                            "Server Boost",
                                                             cx,
                                                         );
                                                     })),
@@ -14246,9 +14246,9 @@ impl Root {
                                     "mic",
                                     Tip::text(
                                         dc_intl::tr(if mic_muted {
-                                            dc_intl::tr("Unmute")
+                                            "Unmute"
                                         } else {
-                                            dc_intl::tr("Mute")
+                                            "Mute"
                                         }),
                                         Side::Top,
                                     ),
@@ -14475,9 +14475,9 @@ impl Root {
                                             "mic",
                                             Tip::text(
                                                 dc_intl::tr(if mic_muted {
-                                                    dc_intl::tr("Unmute")
+                                                    "Unmute"
                                                 } else {
-                                                    dc_intl::tr("Mute")
+                                                    "Mute"
                                                 }),
                                                 Side::Top,
                                             ),

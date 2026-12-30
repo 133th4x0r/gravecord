@@ -3350,7 +3350,7 @@ impl Root {
                         if !this.overlay.locked {
                             this.overlay_toggle_lock(cx);
                         }
-                        this.open_settings_section(dc_intl::tr("Game Overlay"), cx);
+                        this.open_settings_section("Game Overlay", cx);
                     }))
             })
             .child(text);

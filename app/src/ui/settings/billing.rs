@@ -1004,7 +1004,7 @@ impl Root {
                     // `ey`: close, then Server Boost.
                     Lose::Boost => {
                         this.settings_extra.dialog = None;
-                        this.open_settings_section(dc_intl::tr("Server Boost"), cx);
+                        this.open_settings_section("Server Boost", cx);
                     }
                     Lose::ScreenShare => this.settings_open_url(STREAM_QUALITY, cx),
                     Lose::EmojiStickers | Lose::Uploads => {

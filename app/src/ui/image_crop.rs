@@ -1015,7 +1015,7 @@ impl Root {
                     .recent
                     .avatars
                     .retain(|avatar| avatar.id != id);
-                tracing::info!("image-crop: {}", dc_intl::t("YJPieI"));
+                tracing::info!("image-crop: Avatar removed");
             } else {
                 self.chat_extra.alert = Some(super::chat_notices::Alert::show(
                     "recent-avatar-remove-failed",

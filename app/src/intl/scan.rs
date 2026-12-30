@@ -852,6 +852,14 @@ impl Rules {
         [Rule::Hidden, Rule::Own, Rule::Drawn].into_iter().find(|rule| said.contains(rule))
     }
 
+    /// Whether what `call` is given, or everything in `file`, never shows.
+    fn hides(&self, file: &str, call: &str) -> bool {
+        let last = call.rsplit("::").next().unwrap_or(call);
+        [call, last, &format!("{file} {call}"), &format!("{file} *")]
+            .iter()
+            .any(|spot| self.places.get(*spot) == Some(&Rule::Hidden))
+    }
+
     fn leaves_out(&self, file: &str) -> bool {
         self.files.iter().any(|known| match known.strip_suffix('/') {
             Some(dir) => file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')),
@@ -892,6 +900,24 @@ pub fn untranslated(file: &str, source: &str, rules: &Rules, catalog: &Catalog) 
                 (Some(found), None) => found,
             };
             Some(Found { file: file.to_owned(), literal, kind, keys })
+        })
+        .collect()
+}
+
+/// The texts of `file` that are looked up in the catalog although nobody reads them: a log line, a page's name, a key.
+/// In another language the code would not find what it names.
+pub fn misplaced(file: &str, source: &str, rules: &Rules) -> Vec<Literal> {
+    let looks_up = |call: &String| matches!(call.trim_start_matches("dc_intl::"), "t" | "tr" | "msg!" | "t!" | "format");
+    literals(source)
+        .into_iter()
+        .filter(|literal| {
+            let Some(at) = literal.through.iter().rposition(looks_up) else {
+                return false;
+            };
+            let outer = literal.through[at + 1..].iter().find(|call| !HANDS_ON.contains(&call.as_str()));
+            // A message given to another as its value is read.
+            let outer = outer.map_or("", String::as_str);
+            !outer.starts_with("dc_intl::") && rules.hides(file, outer)
         })
         .collect()
 }

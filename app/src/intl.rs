@@ -435,6 +435,39 @@ mod tests {
         assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
     }
 
+    /// A log line, a page's name or a setting's key is the same in every language.
+    #[test]
+    fn no_name_of_the_code_is_translated() {
+        let (sources, rules) = (sources(), rules());
+        let found: Vec<String> = sources
+            .iter()
+            .flat_map(|(file, source)| {
+                scan::misplaced(file, source, &rules)
+                    .into_iter()
+                    .map(move |literal| format!("{file}:{} {:?}", literal.line, literal.text))
+            })
+            .collect();
+        assert!(found.is_empty(), "nobody reads these, leave them as they are: {found:#?}");
+    }
+
+    #[test]
+    fn a_lookup_where_a_name_is_meant_is_found() {
+        let rules = scan::Rules::read("hidden .open_page\nhidden log\nhidden wire.rs *\n", "");
+        let lines = |file: &str, source: &str| -> Vec<usize> {
+            scan::misplaced(file, source, &rules).iter().map(|literal| literal.line).collect()
+        };
+        let source = concat!(
+            "fn view() {\n",
+            "    this.open_page(dc_intl::tr(\"Settings\"), cx);\n",
+            "    log(if on { dc_intl::t(\"w4m945\") } else { \"\" });\n",
+            "    this.open_page(\"Settings\", cx);\n",
+            "    div().child(dc_intl::tr(\"Settings\")).on_click(|this| this.open_page(\"Settings\"));\n",
+            "}\n",
+        );
+        assert_eq!(lines("view.rs", source), [2, 3]);
+        assert_eq!(lines("wire.rs", source), [2, 3, 5]);
+    }
+
     /// A literal given to `tr` is a message's whole text, or the lookup finds nothing.
     #[test]
     fn every_literal_given_to_tr_is_a_message() {

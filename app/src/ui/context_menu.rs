@@ -7870,8 +7870,8 @@ impl Root {
                     self.dismiss_hover_popout();
                     self.close_full_profile(cx);
                     self.open_settings_category(
-                        dc_intl::tr("Connected Apps"),
-                        dc_intl::tr("Connections"),
+                        "Connected Apps",
+                        "Connections",
                         cx,
                     );
                 }
@@ -8010,8 +8010,8 @@ impl Root {
                 self.context.recent_entry = None;
                 self.close_full_profile(cx);
                 self.open_settings_category(
-                    dc_intl::tr("Connected Apps"),
-                    dc_intl::tr("Connections"),
+                    "Connected Apps",
+                    "Connections",
                     cx,
                 );
             }
@@ -8069,8 +8069,8 @@ impl Root {
                     self.open_settings_page("activity_privacy", cx);
                 } else {
                     self.open_settings_category(
-                        dc_intl::tr("Connected Apps"),
-                        dc_intl::tr("Connections"),
+                        "Connected Apps",
+                        "Connections",
                         cx,
                     );
                 }
@@ -8396,7 +8396,7 @@ impl Root {
                 self.open_server_settings_at(guild, super::server_settings::Page::Soundboard, cx);
             }
             (Act::PrivacySettings, Target::Guild(_)) => {
-                self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
+                self.open_settings_section("Data & Privacy", cx)
             }
             (
                 Act::EditProfile,

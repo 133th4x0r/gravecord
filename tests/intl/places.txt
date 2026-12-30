@@ -61,8 +61,8 @@ hidden .path
 hidden icon
 hidden mask_icon
 hidden log_effect
-hidden .send_favorites#1
-hidden .value#1
+hidden .send_favorites
+hidden .value
 hidden tracing::info!
 hidden tracing::warn!
 hidden tracing::error!
@@ -112,6 +112,7 @@ hidden ui/relationship_write.rs const FRIENDS
 hidden ui/guild_events/menu.rs fn event_calendar_location
 
 # Drawn through the catalog somewhere else in the same file, or by the settings pages.
+drawn plugins/limitless_screenshare.rs fn resolution
 drawn plugins/client_theme.rs const PRESETS
 drawn plugins/experiments_table.rs const DEFINITIONS
 drawn plugins/registry.rs *

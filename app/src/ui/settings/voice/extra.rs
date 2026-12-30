@@ -662,7 +662,7 @@ impl Root {
                         .cursor_pointer()
                         .hover(|style| style.bg(color("--background-mod-subtle")))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_settings_section(dc_intl::tr("Voice & Video"), cx);
+                            this.open_settings_section("Voice & Video", cx);
                         }))
                         .child(dc_intl::tr("Visit Settings")),
                 )

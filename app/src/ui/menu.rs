@@ -2029,9 +2029,9 @@ impl Root {
         };
         super::actions::log_effect(
             if emoji.is_some() {
-                dc_intl::tr("Remove Reactions")
+                "Remove Reactions"
             } else {
-                dc_intl::tr("Remove All Reactions")
+                "Remove All Reactions"
             },
             "DELETE reactions",
             route.len(),
