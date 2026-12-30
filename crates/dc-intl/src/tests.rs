@@ -2,6 +2,7 @@
 //! `design/snapshot/dumps/STRINGS/` (local only, `tools/dump-strings.mjs`); en-US is the compiled-in one.
 
 use super::*;
+use crate::own_texts::{LANGUAGES, Language};
 use std::path::PathBuf;
 
 fn dump(locale: &str) -> Option<String> {
@@ -429,7 +430,7 @@ fn the_current_locale_switches_and_falls_back() {
         if missing.is_none()
             && let Some(text) = &message.text
             && catalog("de").unwrap().get(key).is_none()
-            && own("de").is_none_or(|own| own.get(key).is_none())
+            && own("de").unwrap().get(key).is_none()
         {
             missing = Some((key.to_owned(), text.clone()));
         }
@@ -857,9 +858,9 @@ fn own_messages_say_the_same_in_every_language() {
         out
     };
     let english: serde_json::Map<String, serde_json::Value> = serde_json::from_str(OWN_EN_US_JSON).unwrap();
-    assert!(!english.is_empty() && OWN.iter().any(|own| own.locale == "tr"));
+    assert!(!english.is_empty() && LANGUAGES.iter().any(|own| own.locale == "tr"));
     let mut wrong = Vec::new();
-    for Own { locale, .. } in OWN {
+    for Language { locale, .. } in &LANGUAGES {
         assert!(known(locale).is_some(), "{locale} is no language of the client");
         let catalog = own(locale).unwrap();
         for key in english.keys() {
@@ -871,7 +872,8 @@ fn own_messages_say_the_same_in_every_language() {
                 Some(_) => {}
             }
         }
-        catalog.each_message(|key, message| {
+        for key in catalog.keys() {
+            let message = catalog.get(key).unwrap_or_else(|| panic!("{locale} {key} is no message"));
             if own::official(key) {
                 match en_us().get(key) {
                     Some(english) if of(locale, message) == of(DEFAULT_LOCALE, english) => {}
@@ -881,7 +883,7 @@ fn own_messages_say_the_same_in_every_language() {
             } else if !english.contains_key(key) {
                 wrong.push(format!("{locale} {key}: not in English"));
             }
-        });
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -904,10 +906,14 @@ fn own_messages_are_not_left_in_english() {
         outside.split(|letter: char| !letter.is_alphabetic()).any(|word| word.len() > 1)
     };
     let mut wrong = Vec::new();
-    for Own { locale, .. } in OWN {
-        for (key, text) in own::read(&read(&format!("{locale}.txt"))).unwrap() {
+    for file in std::fs::read_dir(folder).unwrap() {
+        let file = file.unwrap().file_name().into_string().unwrap();
+        if file == "en-US.txt" {
+            continue;
+        }
+        for (key, text) in own::read(&read(&file)).unwrap() {
             if english.get(key) == Some(&text) && words(text) && !same.contains(text) {
-                wrong.push(format!("{locale} {key}: {text}"));
+                wrong.push(format!("{file} {key}: {text}"));
             }
         }
     }
@@ -922,7 +928,7 @@ fn own_messages_stand_beside_the_official_ones() {
     for (text, key) in OWN_TEXTS {
         if let Some(other) = seen.insert(*text, *key) {
             // Two keys for one English text are for a language that says it in two ways.
-            let apart = OWN.iter().filter_map(|Own { locale, .. }| own(locale)).any(|catalog| {
+            let apart = LANGUAGES.iter().filter_map(|Language { locale, .. }| own(locale)).any(|catalog| {
                 catalog.get(other).map(|message| &message.text) != catalog.get(key).map(|message| &message.text)
             });
             assert!(apart, "{other} and {key} both read {text:?}, one is enough");
@@ -947,8 +953,6 @@ fn own_messages_stand_beside_the_official_ones() {
     assert_eq!(en_us_text("gravecord.open"), Some("Open"));
     assert!(keys_of("Open").all(|key| !key.contains('.')));
     assert_eq!(keys_of("Update channel").collect::<Vec<_>>(), ["gravecord.channel"]);
-    // Nothing of it is on the heap before it is read.
-    assert!(matches!(own("tr").unwrap().entries, Cow::Borrowed(_)));
 }
 
 /// `data/tests/numbers.txt` holds what `Intl.NumberFormat` answers: locale, kind, the input and the text.

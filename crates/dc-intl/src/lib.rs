@@ -16,9 +16,10 @@
 //!   so existing English literals adopt without naming their key.
 //! - [`string`]: `intl.string`, the message reserialized (rich-text tags as markdown).
 //! - [`parts::parts`]: a text drawn in parts (words, links, bold words), as the whole message they make.
-//! Texts the official catalogs do not have are gravecord's own messages (`data/own/<locale>.txt`, [`own`]), read by the
-//! same lookups after the official ones: their keys have a dot (`t("update.checking")`).
 //! - [`humanize`]: moment's `duration.humanize()` in the locale's moment words ("2 minutes", "a day ago").
+//!
+//! Texts the official catalogs do not have are gravecord's own messages (`data/own/<locale>.txt`, [`own_texts`]), read
+//! by the same lookups after the official ones: their keys have a dot (`t("update.checking")`).
 
 mod ast;
 mod chunk;
@@ -31,6 +32,7 @@ mod number_tables;
 mod numbers;
 #[cfg(test)]
 mod own;
+mod own_texts;
 pub mod parts;
 mod relative;
 mod reverse;
@@ -48,6 +50,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use memo::Memo;
+use own_texts::own;
 use std::sync::{OnceLock, RwLock};
 
 /// The default locale of every loader (`DEFAULT_LOCALE`, module 461217).
@@ -399,36 +402,6 @@ static EN_US_ENTRIES: &[Entry] = include!(concat!(env!("OUT_DIR"), "/en-US-entri
 const OWN_EN_US_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/own-en-US.json"));
 /// The own en-US messages that are plain text, as (text, key) sorted by the text's bytes.
 static OWN_TEXTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/own-texts.rs"));
-
-/// The own messages of another locale, in read-only data like the en-US ones.
-struct Own {
-    locale: &'static str,
-    json: &'static [&'static str],
-    entries: &'static [Entry],
-}
-
-static OWN: &[Own] = include!(concat!(env!("OUT_DIR"), "/own.rs"));
-
-/// A locale that reads the own messages of another one, with its own numbers.
-const OWN_READERS: &[(&str, &str)] = &[("es-419", "es-ES")];
-
-/// The own messages of a locale other than en-US, whose own messages are in its catalog.
-fn own(locale: &str) -> Option<&'static Catalog> {
-    static CATALOGS: OnceLock<Vec<(&str, Catalog)>> = OnceLock::new();
-    let catalogs = CATALOGS.get_or_init(|| {
-        let catalog = |locale: &str, own: &Own| Catalog {
-            formatters: locale_data::formatters(locale),
-            sources: Cow::Borrowed(own.json),
-            overflow: Box::default(),
-            entries: Cow::Borrowed(own.entries),
-            parsed: ParsedCache::default(),
-        };
-        let texts = |locale: &str| OWN.iter().find(|own| own.locale == locale);
-        let readers = OWN_READERS.iter().filter_map(|(reader, locale)| Some((*reader, catalog(reader, texts(locale)?))));
-        OWN.iter().map(|own| (own.locale, catalog(own.locale, own))).chain(readers).collect()
-    });
-    catalogs.iter().find_map(|(known, catalog)| (*known == locale).then_some(catalog))
-}
 
 /// The en-US catalogs' JSON: the official one and the own one.
 pub fn en_us_json() -> [&'static str; 2] {

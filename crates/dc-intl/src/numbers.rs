@@ -145,11 +145,12 @@ pub fn compact_in(code: &str, value: f64, max: Option<u8>) -> String {
         code,
         10f64.powi(i32::from(number.absolute.nonzero_magnitude_start()) + power),
     );
-    if (next, next_text) != (power, text) && value != 0. {
-        if let Some(carried) = round(next) {
-            number = carried;
-            suffix = next_text;
-        }
+    if (next, next_text) != (power, text)
+        && value != 0.
+        && let Some(carried) = round(next)
+    {
+        number = carried;
+        suffix = next_text;
     }
     format!("{}{suffix}", formatters(code).compact_text(&number))
 }
