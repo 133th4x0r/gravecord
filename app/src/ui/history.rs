@@ -50,6 +50,15 @@ impl History {
         self.forward.clear();
     }
 
+    /// Undoes the visit that just left `from`, for a tab that stays where it was. False after a step back or forward.
+    pub(super) fn unvisit(&mut self, from: Route) -> bool {
+        let visited = self.forward.is_empty() && self.back.last() == Some(&from);
+        if visited {
+            self.back.pop();
+        }
+        visited
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.back.is_empty()
     }
