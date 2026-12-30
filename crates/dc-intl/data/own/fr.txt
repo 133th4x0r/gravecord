@@ -5624,6 +5624,7 @@ update.appimage-parts = certaines parties de l'AppImage ne sont pas arrivées
 # Message boxes shown before the window opens.
 start.failed = gravecord n'a pas pu démarrer.
 start.not-responding = gravecord est déjà lancé mais ne répond pas. Attends un instant et relance-le.
+start.no-language = {failed} fichiers de langue sur {total} indisponibles
 
 # Words that the official translations have in another sense or another form.
 word.3-days = 3 jours

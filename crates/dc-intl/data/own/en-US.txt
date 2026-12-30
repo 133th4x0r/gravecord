@@ -5676,6 +5676,7 @@ update.appimage-parts = the AppImage's blocks did not all arrive
 # Message boxes shown before the window opens.
 start.failed = gravecord could not start.
 start.not-responding = gravecord is already running but is not responding. Wait a moment and start it again.
+start.no-language = {failed} of {total} catalogs unavailable
 
 # Words that the official translations have in another sense or another form.
 word.3-days = 3 Days

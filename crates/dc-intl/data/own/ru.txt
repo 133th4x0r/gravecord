@@ -5624,6 +5624,7 @@ update.appimage-parts = получены не все части AppImage
 # Message boxes shown before the window opens.
 start.failed = Не удалось запустить gravecord.
 start.not-responding = gravecord уже запущен, но не отвечает. Подождите немного и запустите снова.
+start.no-language = Недоступно языковых файлов: {failed} из {total}
 
 # Words that the official translations have in another sense or another form.
 word.3-days = 3 дня

@@ -343,11 +343,7 @@ fn catalogs_from(
     }
     // Without the main catalog (module 802249's, the first) the locale stays en-US.
     if jsons[0].is_none() {
-        return Err(format!(
-            "{} of {} catalogs unavailable",
-            failed,
-            files.len()
-        ));
+        return Err(dc_intl::msg!("start.no-language", failed = failed, total = files.len()));
     }
     Ok(jsons.into_iter().flatten().collect())
 }

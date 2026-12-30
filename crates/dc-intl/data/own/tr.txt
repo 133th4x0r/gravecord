@@ -5940,6 +5940,7 @@ update.appimage-parts = AppImage'ın bazı parçaları gelmedi
 
 start.failed = gravecord başlatılamadı.
 start.not-responding = gravecord zaten çalışıyor ama yanıt vermiyor. Biraz bekleyip yeniden başlat.
+start.no-language = {total} dil dosyasından {failed} tanesi yüklenemedi
 
 word.3-days = 3 gün
 word.1-week = 1 hafta
