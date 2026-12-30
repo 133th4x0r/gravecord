@@ -569,6 +569,9 @@ mod tests {
             ("50MB File Uploads", "aFRl53"),
             ("Must also be registered on Discord for longer than 5 minutes.", "VS14ga"),
             ("User was kicked from the server.", "9wzHDV"),
+            ("Bans by default are by account and IP. A user can circumvent an IP ban by using a proxy. Ban circumvention can be made very hard by enabling phone verification in ", "JcZ36i"),
+            ("INTRODUCING DISCORD ORBS", "BCBIlp"),
+            ("@everyone \u{2022} applies to all server members", "JwYI3O"),
         ] {
             let source = format!("const DRAWN: [&str; 1] = [{text:?}];\nfn view() {{ div().child({text:?}); }}\n");
             let rules = scan::Rules::read("drawn example.rs const DRAWN\n", "");

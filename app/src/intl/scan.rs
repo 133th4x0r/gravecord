@@ -681,8 +681,12 @@ pub struct Found {
 pub struct Catalog {
     /// Messages of words around tags, links and values, by their longest literal pieces.
     parts: HashMap<String, Vec<&'static str>>,
+    /// The same pieces as [`plain`] writes them.
+    near: HashMap<String, Vec<&'static str>>,
     /// Messages by their words as [`plain`] writes them.
     plain: HashMap<String, Vec<&'static str>>,
+    /// Messages of two words or more, in capitals.
+    capitals: HashMap<String, Vec<&'static str>>,
     /// Messages with values, by their longest word: what stands around the values, and the key.
     around: HashMap<String, Vec<(Vec<String>, &'static str)>>,
 }
@@ -702,6 +706,7 @@ impl Catalog {
                 }
             }
         });
+        let near = parts.iter().map(|(piece, keys)| (plain(piece), keys.clone())).collect();
         let mut whole: HashMap<String, Vec<&'static str>> = HashMap::new();
         let mut around: HashMap<String, Vec<(Vec<String>, &'static str)>> = HashMap::new();
         dc_intl::each_skeleton(&mut |key, text| {
@@ -714,7 +719,13 @@ impl Catalog {
             }
             whole.entry(text).or_default().push(key);
         });
-        Self { parts, plain: whole, around }
+        let mut capitals: HashMap<String, Vec<&'static str>> = HashMap::new();
+        for (text, keys) in &whole {
+            if words(text).count() >= 2 {
+                capitals.entry(text.to_uppercase()).or_default().extend(keys);
+            }
+        }
+        Self { parts, near, plain: whole, capitals, around }
     }
 
     /// Whether a text that does not look like words is a message all the same: `{count} players`, `{days}d`,
@@ -746,6 +757,17 @@ impl Catalog {
             if text.contains(dc_intl::TEMPLATE_HOLE) && !first.is_empty() {
                 return Some(first);
             }
+        }
+        if let Some(keys) = self.capitals.get(&text) {
+            return Some(keys.clone());
+        }
+        // A bullet, or a name and a bullet, before the message.
+        let listed = |piece: &str| self.plain.get(piece.trim()).filter(|_| words(piece).count() >= 2);
+        if let Some(keys) = text.contains('\u{2022}').then(|| text.split('\u{2022}').find_map(listed)).flatten() {
+            return Some(keys.clone());
+        }
+        if let Some(keys) = text.split(dc_intl::TEMPLATE_HOLE).find_map(|piece| self.near.get(piece.trim())) {
+            return Some(keys.clone());
         }
         words(&text).find_map(|word| {
             let known = self.around.get(&word.to_lowercase())?;
