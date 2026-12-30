@@ -438,12 +438,8 @@ mod tests {
     #[test]
     fn every_registered_plugin_has_at_least_one_valid_tag() {
         for pair in PluginTag::ALL.windows(2) {
-            assert!(
-                pair[0].label() < pair[1].label(),
-                "tags must stay sorted alphabetically: {} vs {}",
-                pair[0].label(),
-                pair[1].label()
-            );
+            let [first, second] = [pair[0], pair[1]].map(|tag| super::super::word_in_english(tag.label()));
+            assert!(first < second, "tags must stay sorted alphabetically: {first} vs {second}");
         }
         for def in super::super::DEFS {
             assert!(
