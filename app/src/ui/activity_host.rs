@@ -20,7 +20,8 @@
 //!   changes size.
 //!
 //! A click in a page that takes the pointer gives it the keyboard too, as its iframe gets it. The app's shortcuts come
-//! back from there ([`HostEvent::Shortcut`]) and act in the main window; every other key is the page's.
+//! back from there ([`HostEvent::Shortcut`]) and act in the main window; every other key is the page's. The mouse's back
+//! and forward buttons come back too ([`HostEvent::History`]), and the page does not move in its own history.
 //!
 //! Popped out (the call it runs in, or the activity alone, `activity_popout.rs`) the page is a child of that window
 //! ([`Place::Outside`]). A surface cannot change its owner, so on the way there and back the page opens again with a
@@ -1430,6 +1431,7 @@ impl Root {
         let mut actions: Vec<Action> = Vec::new();
         let mut failure: Option<String> = None;
         let mut shortcuts = Vec::new();
+        let mut history = Vec::new();
         for event in events {
             host.seen.push(
                 match &event {
@@ -1439,12 +1441,14 @@ impl Root {
                     HostEvent::Failed(_) => "#failed",
                     HostEvent::Escape => "#escape",
                     HostEvent::Shortcut(_) => "#shortcut",
+                    HostEvent::History { .. } => "#history",
                 }
                 .to_owned(),
             );
             match event {
                 HostEvent::Escape => {}
                 HostEvent::Shortcut(press) => shortcuts.push(press),
+                HostEvent::History { back } => history.push(back),
                 HostEvent::Failed(why) => {
                     tracing::warn!("activity page failed: {why}");
                     failure = Some(why);
@@ -1489,6 +1493,9 @@ impl Root {
         for press in shortcuts {
             self.activity_shortcut(press, cx);
         }
+        for back in history {
+            self.activity_history(back, cx);
+        }
         if let Some(why) = failure {
             self.activities.host = None;
             self.activities.host_failed(&why);
@@ -1498,9 +1505,39 @@ impl Root {
         self.activity_actions(actions, cx);
     }
 
+    /// The mouse's back or forward button over the activity's page does what it does in the main window, which comes to
+    /// the front if there was somewhere to go.
+    pub(super) fn activity_history(&mut self, back: bool, cx: &mut Context<Self>) {
+        let before = (self.history.back.len(), self.history.forward.len());
+        if back {
+            self.go_back(cx);
+        } else {
+            self.go_forward(cx);
+        }
+        if before != (self.history.back.len(), self.history.forward.len()) {
+            self.in_main_window(true, |_, _| {}, cx);
+        }
+    }
+
     /// A shortcut pressed in the activity's page acts as if it was pressed in the main window, which comes to the front
     /// for one that shows something there.
     pub(super) fn activity_shortcut(&self, press: dc_webhost::KeyPress, cx: &mut Context<Self>) {
+        self.in_main_window(
+            !super::keyboard::page_stays_in_front(&press),
+            move |window, cx| {
+                window.dispatch_keystroke(super::keyboard::page_keystroke(&press), cx);
+            },
+            cx,
+        );
+    }
+
+    /// Runs `then` in the main window, brought to the front first if `front`.
+    fn in_main_window(
+        &self,
+        front: bool,
+        then: impl FnOnce(&mut Window, &mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let root = cx.weak_entity();
         cx.defer(move |cx| {
             let id = super::memory_release::main_window_id();
@@ -1512,14 +1549,14 @@ impl Root {
                 return;
             };
             let _ = main.update(cx, |_, window, cx| {
-                if !super::keyboard::page_stays_in_front(&press) {
+                if front {
                     let _ = root.update(cx, |root, _| {
                         if let Some(host) = &root.activities.host {
                             host.web.bring_to_front(window);
                         }
                     });
                 }
-                window.dispatch_keystroke(super::keyboard::page_keystroke(&press), cx);
+                then(window, cx);
             });
         });
     }

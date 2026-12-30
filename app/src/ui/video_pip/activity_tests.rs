@@ -256,6 +256,27 @@ fn a_shortcut_pressed_in_the_page_acts_in_the_app() {
     });
 }
 
+/// The mouse's back and forward buttons over the page walk the app's history, not the page's.
+#[test]
+fn the_back_button_over_the_page_goes_back_in_the_app() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating_interactive(&mut app);
+        cx.update(|window, cx| crate::ui::memory_release::watch_window(&root, window, cx));
+        root.update(cx, |root, _| root.select_home(Some(600)));
+        settle(cx, &root);
+        let mut step = |back: bool| {
+            root.update(cx, |root, cx| root.activity_history(back, cx));
+            settle(cx, &root);
+            root.read_with(cx, |root, _| root.channel)
+        };
+        assert_eq!(step(true), Some(501));
+        assert_eq!(step(false), Some(600));
+        // Nowhere to go: it stays.
+        assert_eq!(step(false), Some(600));
+    });
+}
+
 #[test]
 fn the_page_moves_with_the_window_and_docks_with_it() {
     with_stack(|| {
