@@ -296,6 +296,10 @@ thread_local! {
     static LIST: RefCell<gpui::ScrollHandle> = RefCell::new(gpui::ScrollHandle::new());
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 /// The popout at `at`, moved up as far as it needs to stay in a window of `height`. One that is still taller scrolls
 /// its pills under the header.
 fn popout_frame(
@@ -532,7 +536,7 @@ impl Root {
         cx.notify();
     }
 
-    fn permissions_viewer_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn permissions_viewer_close(&mut self, cx: &mut Context<Self>) {
         DIALOG.with(|dialog| dialog.borrow_mut().take());
         cx.notify();
     }

@@ -41,6 +41,10 @@ thread_local! {
     static HOLDER: RefCell<Holder> = RefCell::new(Holder::default());
 }
 
+pub(super) fn is_open() -> bool {
+    HOLDER.with_borrow(|holder| holder.modal.is_some())
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }

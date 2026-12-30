@@ -95,7 +95,7 @@ fn ensure_unghosted<R>(f: impl FnOnce(&mut HashSet<u64>) -> R) -> R {
     })
 }
 
-pub(in crate::ui) fn is_modal_open() -> bool {
+pub(in crate::ui) fn is_open() -> bool {
     GHOST.with(|c| c.borrow().modal_open)
 }
 
@@ -308,7 +308,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn ghosted_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !is_modal_open() {
+        if !is_open() {
             return None;
         }
         let list = self.ghosted_dm_channels();

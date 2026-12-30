@@ -51,6 +51,10 @@ thread_local! {
     static STATE: RefCell<HookState> = RefCell::new(HookState::default());
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.rename.is_some())
+}
+
 fn read_in(state: &State) -> Option<(bool, u64)> {
     if !state.is_on(ID) {
         return None;

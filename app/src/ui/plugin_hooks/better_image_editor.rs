@@ -143,6 +143,19 @@ thread_local! {
     static SEARCH_EDITOR: RefCell<Option<Entity<Editor>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    BIE.with_borrow(|editor| editor.confirm.is_some())
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn show() {
+    BIE.with_borrow_mut(|editor| editor.confirm = Some(ConfirmDialog::ClearLibrary));
+}
+
+pub(super) fn close() {
+    BIE.with_borrow_mut(|editor| editor.confirm = None);
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }

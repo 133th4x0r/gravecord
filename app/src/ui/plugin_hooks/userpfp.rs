@@ -540,6 +540,10 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 struct Dialog {
     user: Id,
     url: Entity<Editor>,
@@ -770,7 +774,7 @@ impl Root {
         cx.notify();
     }
 
-    fn userpfp_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn userpfp_close(&mut self, cx: &mut Context<Self>) {
         DIALOG.with(|dialog| dialog.borrow_mut().take());
         cx.notify();
     }

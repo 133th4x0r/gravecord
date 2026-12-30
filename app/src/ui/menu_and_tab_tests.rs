@@ -12,9 +12,9 @@ use gpui::{
 use serde_json::json;
 
 const ME: Id = 1;
-const GUILD: Id = 100;
-const SERVER: Id = 300;
-const GENERAL: Id = 101;
+pub(super) const GUILD: Id = 100;
+pub(super) const SERVER: Id = 300;
+pub(super) const GENERAL: Id = 101;
 const SECOND: Id = 102;
 const DM: Id = 200;
 
@@ -26,9 +26,25 @@ fn run(test: impl FnOnce(&Entity<Root>, &mut VisualTestContext) + Send + 'static
 fn run_with_requests(
     test: impl FnOnce(&Entity<Root>, &mut VisualTestContext, &mut RequestQueue) + Send + 'static,
 ) {
+    run_with_plugins(&[], test);
+}
+
+/// [`run_with_requests`], with `plugins` on from before the app starts.
+pub(super) fn run_with_plugins(
+    plugins: &'static [&'static str],
+    test: impl FnOnce(&Entity<Root>, &mut VisualTestContext, &mut RequestQueue) + Send + 'static,
+) {
     std::thread::Builder::new()
         .stack_size(128 << 20)
         .spawn(move || {
+            if !plugins.is_empty() {
+                crate::plugins::update_on_this_thread(|state| {
+                    state.master = true;
+                    for plugin in plugins {
+                        state.set_enabled(plugin, true);
+                    }
+                });
+            }
             let mut app = TestAppContext::single();
             crate::ui::motion::force_reduced(Some(true));
             let (requests, mut queue) = request_channel();

@@ -135,6 +135,14 @@ thread_local! {
     static RECORDER: RefCell<RecorderUi> = RefCell::new(RecorderUi::default());
 }
 
+pub(super) fn is_open() -> bool {
+    RECORDER.with_borrow(|recorder| recorder.picker.is_some())
+}
+
+pub(super) fn close() {
+    RECORDER.with_borrow_mut(|recorder| recorder.picker = None);
+}
+
 fn on_in(state: &State) -> bool {
     state.is_on(ID)
 }
@@ -287,14 +295,6 @@ impl Root {
         })
         .detach();
         cx.notify();
-    }
-
-    pub(in crate::ui) fn screen_recorder_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = RECORDER.with(|r| r.borrow_mut().picker.take().is_some());
-        if closed {
-            cx.notify();
-        }
-        closed
     }
 
     fn screen_recorder_start_source(

@@ -72,6 +72,19 @@ thread_local! {
     static SEARCH_EDITOR: RefCell<Option<Entity<Editor>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.open)
+}
+
+/// Goes back from the list of characters, else closes the dialog.
+pub(super) fn close() {
+    STATE.with_borrow_mut(|state| {
+        if !std::mem::take(&mut state.picker_open) {
+            state.open = false;
+        }
+    });
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }

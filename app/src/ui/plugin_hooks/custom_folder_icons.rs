@@ -47,6 +47,10 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
+pub(super) fn is_open() -> bool {
+    CACHE.with_borrow(|cache| cache.dialog.is_some())
+}
+
 fn read_solid(state: &State) -> Option<bool> {
     if !state.is_on(ID) {
         return None;

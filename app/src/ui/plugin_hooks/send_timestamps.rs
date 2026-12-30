@@ -30,6 +30,14 @@ thread_local! {
     static PICKER: RefCell<Option<Picker>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    PICKER.with_borrow(Option::is_some)
+}
+
+pub(super) fn close() {
+    PICKER.take();
+}
+
 /// `new Date(value).getTime() || Date.now()`, in seconds: the typed local date and time, or now.
 pub(super) fn time_of(typed: &str, now: i64) -> i64 {
     let typed = typed.trim().replace('T', " ");
@@ -91,7 +99,7 @@ impl Root {
         )
     }
 
-    fn send_timestamps_open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_timestamps_open(&mut self, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut editor = Editor::new(super::super::editor_style(), cx);
             editor.set_single_line(true);

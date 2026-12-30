@@ -57,6 +57,10 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 /// A switch the dialog starts from (the original's hidden settings, which remember the dialog's switches).
 fn flag(key: &str) -> bool {
     crate::plugins::with(|state| state.value(ID, key) == Value::Bool(true))
@@ -209,7 +213,7 @@ impl Root {
         cx.notify();
     }
 
-    fn quoter_close(cx: &mut Context<Self>) {
+    pub(super) fn quoter_close(cx: &mut Context<Self>) {
         DIALOG.with(|dialog| *dialog.borrow_mut() = None);
         cx.notify();
     }

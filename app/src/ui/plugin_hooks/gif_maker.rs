@@ -75,6 +75,10 @@ thread_local! {
     static PREVIEW: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 /// The latest request; a running one whose number is older stops.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
@@ -368,7 +372,7 @@ impl Root {
         });
     }
 
-    fn gif_maker_close(cx: &mut Context<Self>) {
+    pub(super) fn gif_maker_close(cx: &mut Context<Self>) {
         LATEST.fetch_add(1, Ordering::Relaxed);
         DIALOG.with(|dialog| *dialog.borrow_mut() = None);
         cx.notify();

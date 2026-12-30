@@ -60,6 +60,10 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::on(ID)
 }
@@ -222,7 +226,7 @@ impl Root {
     }
 
     /// `onCloseCallback`: `VENCORD_STOP_RECORDING`, the recording thrown away.
-    fn voice_messages_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn voice_messages_close(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = DIALOG.with(|dialog| dialog.borrow_mut().take())
             && let Some(recorder) = dialog.recorder
         {

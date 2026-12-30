@@ -166,15 +166,6 @@ impl Root {
         cx.notify();
     }
 
-    pub(in crate::ui) fn draft_navigator_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if !is_open() {
-            return false;
-        }
-        close();
-        cx.notify();
-        true
-    }
-
     fn collect_drafts(&self) -> Vec<DraftEntry> {
         self.stores
             .drafts

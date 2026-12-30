@@ -27,6 +27,10 @@ pub(in crate::ui) struct RankModal {
     pub friend_name: String,
 }
 
+pub(super) fn is_open(root: &Root) -> bool {
+    root.plugin_friendship_rank_modal.is_some()
+}
+
 pub(super) fn read_in(state: &State) -> Option<bool> {
     state
         .is_on(ID)
