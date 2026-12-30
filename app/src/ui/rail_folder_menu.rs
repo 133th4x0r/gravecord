@@ -944,14 +944,14 @@ mod window_tests {
                 (open.folder, open.name.clone())
             });
             name.update(cx, |name, cx| {
-                name.set_text("Friends");
+                name.set_text("tea");
                 name.submit(cx);
             });
             cx.run_until_parked();
             root.read_with(cx, |root, _| {
                 assert!(root.rail_folders.settings.is_none());
                 let named = root.stores.folders.folder(folder).unwrap();
-                assert_eq!(named.name.as_deref(), Some("Friends"));
+                assert_eq!(named.name.as_deref(), Some("tea"));
             });
         });
     }
