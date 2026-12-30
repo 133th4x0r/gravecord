@@ -255,14 +255,13 @@ impl Root {
             "7D8r4F",
             &[("expiryDate", Arg::Str(Cow::Borrowed(&expiry_md)))],
         );
-        let quest_name_line = dc_intl::format(
+        let quest_name_line = dc_intl::uppercase(&dc_intl::format(
             "EAYZAr",
             &[(
                 "questName",
                 Arg::Str(Cow::Borrowed(&quest.config.quest_name)),
             )],
-        )
-        .to_uppercase();
+        ));
         let (is_orbs, headline) = promoted_reward_headline(quest, is_nitro);
         let description = quest_copy::card_description(
             quest,

@@ -505,7 +505,7 @@ impl Root {
                             .line_height(px(15.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--white"))
-                            .child(dc_intl::t(tag).to_uppercase()),
+                            .child(dc_intl::uppercase(dc_intl::t(tag))),
                     )
                     .into_any_element()
             } else {

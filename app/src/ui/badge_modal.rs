@@ -1369,7 +1369,7 @@ impl Root {
                             .text_color(color("--text-subtle"))
                             .child(eyebrow)
                     }))
-                    .child(title.to_uppercase()),
+                    .child(dc_intl::uppercase(&title)),
             )
             .child(accessory);
 

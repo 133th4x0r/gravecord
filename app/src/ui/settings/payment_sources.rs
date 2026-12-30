@@ -381,7 +381,7 @@ fn indicator(text: &str, background: &'static str) -> AnyElement {
         .text_size(px(12.))
         .line_height(px(14.))
         .font_weight(FontWeight(600.))
-        .child(div().min_w_0().truncate().child(text.to_uppercase()))
+        .child(div().min_w_0().truncate().child(dc_intl::uppercase(text)))
         .into_any_element()
 }
 

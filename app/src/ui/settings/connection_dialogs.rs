@@ -912,7 +912,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
-                        .child(name.to_uppercase()),
+                        .child(dc_intl::uppercase(name)),
                 )
                 .child(
                     div()

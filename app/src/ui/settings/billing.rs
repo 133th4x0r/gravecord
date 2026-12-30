@@ -609,9 +609,9 @@ impl Root {
                             .font_weight(FontWeight(800.))
                             .font_family(crate::ui::nitro::NITRO_FONT)
                             .child(
-                                sub.display_name()
-                                    .unwrap_or(dc_intl::tr("Nitro"))
-                                    .to_uppercase(),
+                                dc_intl::uppercase(
+                                    sub.display_name().unwrap_or(dc_intl::tr("Nitro")),
+                                ),
                             ),
                     )
                     .when_some(offer_badge, |row, badge| {
@@ -634,7 +634,7 @@ impl Root {
                                     color("--premium-tier-2-purple-for-gradients")
                                 })
                                 .child("✦")
-                                .child(badge.to_uppercase())
+                                .child(dc_intl::uppercase(&badge))
                                 .child("✦"),
                         )
                     }),

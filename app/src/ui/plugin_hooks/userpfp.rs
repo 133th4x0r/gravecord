@@ -968,7 +968,7 @@ impl Root {
             div()
                 .text_size(px(11.))
                 .text_color(color("--text-muted"))
-                .child(text.to_uppercase())
+                .child(dc_intl::uppercase(text))
         };
         let field_handle = gpui::Focusable::focus_handle(url.read(cx), cx);
         let body = div()

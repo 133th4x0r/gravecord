@@ -1493,7 +1493,7 @@ impl Root {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
-                                    .child(badge.to_uppercase())
+                                    .child(dc_intl::uppercase(badge))
                             }))
                             .child(
                                 div()

@@ -160,7 +160,7 @@ impl Root {
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--text-muted"))
-                                .child(app_shop_label.to_uppercase()),
+                                .child(dc_intl::uppercase(&app_shop_label)),
                         )
                         .child({
                             let app_id = modal.application_id.clone();

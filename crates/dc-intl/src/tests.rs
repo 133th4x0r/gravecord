@@ -778,6 +778,8 @@ fn uppercase_keeps_the_turkish_dotted_i() {
     );
     assert_eq!(uppercase_in("en-US", "Unlock a World"), "UNLOCK A WORLD");
     assert_eq!(uppercase_in("de", "Straße"), "STRASSE");
+    assert_eq!(lowercase_in("tr", "Mobil Işık İpucu"), "mobil ışık ipucu");
+    assert_eq!(lowercase_in("en-US", "Mobile Idle"), "mobile idle");
 }
 
 /// A text composed in code around values is found by its words; a literal message has no skeleton.

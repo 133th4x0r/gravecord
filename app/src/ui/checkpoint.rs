@@ -8301,7 +8301,7 @@ impl Root {
                             .line_height(px(24.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgba(primary))
-                            .child(label.to_uppercase()),
+                            .child(dc_intl::uppercase(&label)),
                     ),
             )
             .into_any_element()
@@ -8485,7 +8485,7 @@ impl Root {
                             .line_height(px(44.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgba(primary))
-                            .child(title.to_uppercase()),
+                            .child(dc_intl::uppercase(title)),
                     ),
             )
             .child(stat_description(text, primary, true))
@@ -9138,7 +9138,7 @@ impl Root {
                                     .line_height(px(14.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgba(0x000000ff))
-                                    .child(lbl.to_uppercase()),
+                                    .child(dc_intl::uppercase(&lbl)),
                             )
                         }),
                 )

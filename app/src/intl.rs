@@ -486,6 +486,23 @@ mod tests {
         assert_eq!(lines("wire.rs", source), [2, 3, 5]);
     }
 
+    /// Capitals follow the language: `to_uppercase` makes "BIRLIKTE" of the Turkish "Birlikte", `dc_intl::uppercase`
+    /// "BİRLİKTE". A single letter (an avatar's initial) is a name's, not a text.
+    #[test]
+    fn a_text_is_drawn_in_the_capitals_of_the_language() {
+        let mut plain = Vec::new();
+        for (file, source) in sources() {
+            for (index, line) in source.lines().enumerate() {
+                let shown = line.contains(".child(") || line.contains("dc_intl::");
+                let letter = line.contains(".next()") || line.contains(".take(1)");
+                if shown && line.contains(".to_uppercase()") && !letter {
+                    plain.push(format!("{file}:{} {}", index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(plain.is_empty(), "use dc_intl::uppercase: {plain:#?}");
+    }
+
     /// A literal given to `tr` or to a field's placeholder is a message's whole text, or the lookup finds nothing.
     #[test]
     fn every_literal_given_to_tr_is_a_message() {

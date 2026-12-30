@@ -1342,7 +1342,7 @@ impl Root {
                                     .line_height(px(16.))
                                     .font_weight(FontWeight(900.))
                                     .text_color(color("--text-strong"))
-                                    .child(title.to_uppercase()),
+                                    .child(dc_intl::uppercase(title)),
                             )
                             .children(body.clone().map(|body| {
                                 div()

@@ -13946,12 +13946,11 @@ impl Root {
                                 }),
                         )
                         .child(
-                            if mentions {
+                            dc_intl::uppercase(if mentions {
                                 dc_intl::tr("New Mentions")
                             } else {
                                 dc_intl::tr("New Unreads")
-                            }
-                            .to_uppercase(),
+                            }),
                         ),
                 )
                 .into_any_element(),

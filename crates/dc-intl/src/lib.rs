@@ -723,6 +723,21 @@ pub fn uppercase_in(code: &str, text: &str) -> String {
     }
 }
 
+/// `text` in small letters by the rules of the current language.
+pub fn lowercase(text: &str) -> String {
+    lowercase_in(locale(), text)
+}
+
+/// [`lowercase`] in a given locale.
+pub fn lowercase_in(code: &str, text: &str) -> String {
+    let language = code.split('-').next().unwrap_or(code);
+    if matches!(language, "tr" | "az") {
+        text.replace('\u{130}', "i").replace('I', "\u{131}").to_lowercase()
+    } else {
+        text.to_lowercase()
+    }
+}
+
 /// A literal message of an installed locale's own catalog, whatever the current locale (none when the locale is not
 /// installed or lacks the key).
 pub fn t_in(code: &str, key: &str) -> Option<&'static str> {

@@ -266,7 +266,7 @@ pub(in super::super) fn calendar(
             div().flex().h(px(40.)).children(cells).into_any_element()
         })
         .collect();
-    let names: Vec<AnyElement> = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+    let names: Vec<AnyElement> = crate::ui::timestamps::weekday_heads()
         .into_iter()
         .map(|name| {
             div()

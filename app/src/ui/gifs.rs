@@ -1968,7 +1968,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(700.))
-                                .child(label.to_uppercase())
+                                .child(dc_intl::uppercase(label))
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| match target {
