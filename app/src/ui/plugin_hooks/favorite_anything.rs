@@ -52,14 +52,14 @@ fn tabs_when(on: bool) -> Vec<(&'static str, &'static str, Tab)> {
 }
 
 /// `EmptyList` for a search that finds nothing, `Demo`'s two lines for an empty list.
-fn empty_lines(query: &str) -> &'static [&'static str] {
+fn empty_lines(query: &str) -> Vec<&'static str> {
     if query.trim().is_empty() {
-        &[
+        vec![
             dc_intl::tr("Click the star to favorite a file."),
             dc_intl::tr("Favorite files will show up here!"),
         ]
     } else {
-        &[dc_intl::tr("No files match your search.")]
+        vec![dc_intl::tr("No files match your search.")]
     }
 }
 
@@ -435,7 +435,7 @@ impl Root {
                                 .gap(px(6.))
                                 .text_color(color("--text-muted"))
                                 .text_size(px(13.))
-                                .children(empty_lines(&query).iter().copied())
+                                .children(empty_lines(&query))
                                 .into_any_element(),
                         )
                     } else {

@@ -55,8 +55,8 @@ pub(in crate::ui) enum BulkOp {
     Undeafen,
 }
 
-pub(in crate::ui) fn bulk_actions_list() -> &'static [(BulkOp, &'static str)] {
-    &[
+pub(in crate::ui) fn bulk_actions_list() -> [(BulkOp, &'static str); 6] {
+    [
         (BulkOp::Mention, dc_intl::tr("Mention all Users")),
         (BulkOp::Disconnect, dc_intl::tr("Disconnect all")),
         (BulkOp::Mute, dc_intl::tr("Mute all")),
