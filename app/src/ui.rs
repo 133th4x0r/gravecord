@@ -8370,16 +8370,48 @@ impl Root {
     /// CustomUserColors gives the person takes the gradient's place (the latter's `wrapMessageColorProps` keeps
     /// `primaryColor` alone).
     fn name_gradient_of(&self, user: &User, member_list: bool) -> Option<dc_state::RoleColors> {
-        let colors = self.role_gradient_of(user)?;
-        let taken = self
-            .irc_color_for(user.id, self.role_color_of(user.id), member_list)
-            .is_some()
-            || plugin_hooks::custom_user_colors::chat_color_rgb(
-                user.id,
-                self.current_guild().is_some(),
-            )
-            .is_some();
+        self.name_gradient_in(self.guild, user.id, member_list)
+    }
+
+    fn name_gradient_in(
+        &self,
+        guild_id: Option<Id>,
+        user: Id,
+        member_list: bool,
+    ) -> Option<dc_state::RoleColors> {
+        if !self.role_names_colored() {
+            return None;
+        }
+        let colors = self.role_gradient_by_id_in(guild_id, user)?;
+        let guild = self.guild_by_id(guild_id);
+        let role_color = guild.and_then(|guild| {
+            let member = self.stores.members.get(guild.id, user)?;
+            guild.role_color(&member.roles)
+        });
+        let taken = self.irc_color_for(user, role_color, member_list).is_some()
+            || plugin_hooks::custom_user_colors::chat_color_rgb(user, guild.is_some()).is_some();
         (!taken).then_some(colors)
+    }
+
+    /// The name over a message that is shown outside its channel (the inbox, the picture viewer, a dialog), as the
+    /// chat of `guild_id` draws it at rest: the font and the role's gradient. The solid colour is the caller's.
+    pub(super) fn message_name_in(
+        &self,
+        guild_id: Option<Id>,
+        key: String,
+        user: &User,
+    ) -> AnyElement {
+        name_styles::name(
+            key,
+            self.guild_display_name_in(guild_id, user),
+            self.name_styles(user, guild_id).as_ref(),
+            name_styles::Display::Font,
+        )
+        .role_gradient(
+            self.name_gradient_in(guild_id, user.id, false)
+                .map(|colors| (colors, false)),
+        )
+        .into_any_element()
     }
 
     /// The gradient pair of the user's colour role in the open server, when names show role colours in the name

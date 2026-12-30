@@ -979,7 +979,11 @@ impl Root {
                                 open.message.author.id,
                                 "--text-strong",
                             ))
-                            .child(self.guild_display_name_in(author_guild, &open.message.author)),
+                            .child(self.message_name_in(
+                                author_guild,
+                                format!("viewer-name-{}", open.message.id),
+                                &open.message.author,
+                            )),
                     )
                     .child(
                         div()
