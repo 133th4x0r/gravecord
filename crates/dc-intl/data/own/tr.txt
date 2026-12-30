@@ -5874,3 +5874,27 @@ subscription.price-month = {price}/ay
 
 size.kilobytes = {size} KB
 size.megabytes = {size} MB
+
+update.feed-answered = güncelleme sunucusu {status} yanıtını verdi
+update.file-answered = sunucu kurulum dosyası için {status} yanıtını verdi
+update.feed-invalid = sürüm bilgisi geçersiz
+update.no-setup = sürümde kurulum dosyası yok
+update.no-appimage = sürümde AppImage yok
+update.no-folder = veri klasörü yok
+update.no-client = güncelleme bağlantısı hazırlanamadı
+update.not-served = sunucu kurulum dosyasını vermedi
+update.not-opened = indirilen dosya açılamadı
+update.not-read = indirilen dosya okunamadı
+update.wrong-size = indirilen dosyanın boyutu yanlış
+update.wrong-hash = indirilen dosya, sürümün SHA-256 değeriyle uyuşmuyor
+update.not-finished = indirilen dosya tamamlanamadı
+update.no-connection = kurulum dosyasını indirmek için bağlanılamadı
+update.chunk = kurulum dosyasının bir parçası indirilemedi
+update.not-signed = kurulum dosyasında imzalı güncelleme bilgisi yok
+update.wrong-key = kurulum dosyası sürüm anahtarıyla imzalanmamış
+update.not-matching = kurulum dosyası imzalı bilgisiyle uyuşmuyor
+update.other-build = güncelleme bu sürümün başka bir derlemesi için hazırlanmış
+update.appimage-parts = AppImage'ın bazı parçaları gelmedi
+
+start.failed = gravecord başlatılamadı.
+start.not-responding = gravecord zaten çalışıyor ama yanıt vermiyor. Biraz bekleyip yeniden başlat.

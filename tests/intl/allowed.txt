@@ -388,3 +388,4 @@ ui/plugin_hooks/streaks.rs	Streaks
 ui/plugin_hooks/timezones.rs	{} ({} UTC{}{:02}:{:02})
 ui/plugin_hooks/voice_messages.rs	AAAAAAAAAAAA
 ui/plugin_hooks/voice_messages.rs	audio/ogg; codecs=opus
+ui/rest_captcha.rs	no data folder

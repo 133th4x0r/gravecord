@@ -196,6 +196,20 @@ fn sentences(first: &str, next: &str) -> String {
     if next.is_empty() { first.to_owned() } else { format!("{first} {next}") }
 }
 
+/// What stopped the last check, each cause in the language of the interface; what the system or a library says stays.
+fn stopped_by(error: &str) -> String {
+    let said = |part: &str| {
+        if let Some(status) = part.strip_prefix("the update feed answered ") {
+            dc_intl::msg!("update.feed-answered", status = status)
+        } else if let Some(status) = part.strip_prefix("the setup file answered ") {
+            dc_intl::msg!("update.file-answered", status = status)
+        } else {
+            dc_intl::tr(part).to_owned()
+        }
+    };
+    error.split(": ").map(said).collect::<Vec<_>>().join(": ")
+}
+
 /// Computes the single updater button state and status message for every updater state and platform.
 pub(crate) fn updater_view_for(
     state: &State,
@@ -215,7 +229,7 @@ pub(crate) fn updater_view_for(
             } else if status.checking {
                 dc_intl::msg!("update.ready-checking", version = version)
             } else if let Some(error) = &status.error {
-                let failed = dc_intl::msg!("update.ready-failed", version = version, error = dc_intl::tr(error));
+                let failed = dc_intl::msg!("update.ready-failed", version = version, error = stopped_by(error));
                 sentences(&failed, &checked)
             } else {
                 sentences(&dc_intl::msg!("update.ready", version = version), &checked)
@@ -292,7 +306,7 @@ pub(crate) fn updater_view_for(
                 enabled: true,
                 action: UpdaterAction::Check,
                 note: Some(sentences(
-                    &dc_intl::msg!("update.check-failed", error = dc_intl::tr(error)),
+                    &dc_intl::msg!("update.check-failed", error = stopped_by(error)),
                     &checked,
                 )),
                 is_error: true,
@@ -1073,6 +1087,14 @@ mod tests {
         assert_eq!(ready.button_label, "Restart to Update");
         assert!(ready.primary && ready.enabled);
         assert_eq!(ready.action, UpdaterAction::Restart);
+
+        for error in [
+            "network error",
+            "the update feed answered 503 Service Unavailable",
+            "could not open the downloaded file: Access is denied. (os error 5)",
+        ] {
+            assert_eq!(stopped_by(error), error);
+        }
 
         let failed = updater_view_for(
             &State::NotAvailable,

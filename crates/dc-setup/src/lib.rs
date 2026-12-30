@@ -94,7 +94,7 @@ fn setup(options: Options, exe: &Path) -> anyhow::Result<i32> {
         )
     {
         let err = (page == paths::ShotPage::UpdateSplashError).then(|| {
-            "Could not replace gravecord.exe: Access is denied. Close gravecord and retry."
+            "Could not replace gravecord.exe: Access is denied. (os error 5). Nothing was changed; close gravecord and run setup again."
                 .to_owned()
         });
         let ok = update_ui::screenshot(

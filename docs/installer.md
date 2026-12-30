@@ -69,6 +69,12 @@ One dark window, 520x360 logical pixels, painted by hand in `draw.rs` and `ui.rs
 - The version line shows the payload's version, or the setup's own when there is no payload, and is left out when it is empty or 0.0.0.
 - The uninstaller's questions, its closing notice and the "gravecord is still open" prompt use the same look (`dialog.rs`). Buttons: Cancel and Remove; Delete data and Keep data (Escape and the close button keep the data); Close; Cancel and Retry. If a dialog window cannot be created the plain message box is used instead.
 
+## Language
+
+The windows and dialogs speak English, Turkish, German, Spanish, French, Brazilian Portuguese and Russian (`words.rs`: one row per text, English first). An update started by the app takes the app's language, which the app hands over in the environment variable `GRAVECORD_SETUP_LANGUAGE` (`de`, `pt-BR`); a setup or uninstaller opened by hand takes the language of Windows. A language that is not in the table is English. The log, the standard error stream of `--silent` and the copied details are always English: a failure keeps its English text and is translated cause by cause when it is shown. A text that is not in the table, such as the words of Windows itself, is shown as it is.
+
+The tests check that every row has all languages, that its English still stands in the source, and that each text fits its box at 100 and 150 percent.
+
 ## Test options
 
 `--silent --dir <folder> --no-register` installs without a window and without shortcuts or registry. `--reg-key <name>` and `--shortcut-name <name>` change the names used, `--desktop` adds the desktop shortcut. The uninstaller takes `--silent`, `--purge-data` and `--data-dir <folder>`.

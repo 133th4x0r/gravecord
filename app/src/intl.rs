@@ -169,12 +169,17 @@ type Load = std::thread::JoinHandle<Result<(), String>>;
 /// The load `preload` started, until `apply` asks for its locale.
 static PRELOAD: Mutex<Option<(&'static str, Load)>> = Mutex::new(None);
 
+/// The language of the texts that are compiled in, for a window shown before anything is loaded.
+pub fn speak() {
+    dc_intl::set_locale(startup_locale());
+}
+
 /// Starts reading the catalog the window opens in, so that its first frame shows it and not en-US. Only from the disk
 /// cache: what is not there yet is left to `apply`.
 pub fn preload() {
     let code = startup_locale();
     // The update splash opens before any view asks for the locale, and its texts are compiled in.
-    dc_intl::set_locale(code);
+    speak();
     if dc_intl::is_loaded(code) {
         return;
     }

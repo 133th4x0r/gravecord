@@ -5605,3 +5605,29 @@ subscription.price-month = {price}/mo
 # Sizes with decimals
 size.kilobytes = {size} KB
 size.megabytes = {size} MB
+
+# What stops an update, after "The last check failed:".
+update.feed-answered = the update feed answered {status}
+update.file-answered = the setup file answered {status}
+update.feed-invalid = the release answer is not valid
+update.no-setup = the release has no setup file
+update.no-appimage = the release has no AppImage
+update.no-folder = no data folder
+update.no-client = could not build the update client
+update.not-served = the server would not serve the setup file
+update.not-opened = could not open the downloaded file
+update.not-read = could not read the downloaded file
+update.wrong-size = the downloaded file has the wrong size
+update.wrong-hash = the downloaded file does not match the feed's SHA-256
+update.not-finished = could not finish the downloaded file
+update.no-connection = could not connect to download the setup file
+update.chunk = failed to download setup chunk
+update.not-signed = the setup carries no signed update manifest
+update.wrong-key = the setup's update manifest is not signed with the release key
+update.not-matching = the setup does not match its signed manifest
+update.other-build = the update was made for another build of this version
+update.appimage-parts = the AppImage's blocks did not all arrive
+
+# Message boxes shown before the window opens.
+start.failed = gravecord could not start.
+start.not-responding = gravecord is already running but is not responding. Wait a moment and start it again.

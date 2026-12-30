@@ -1407,6 +1407,7 @@ fn detached_launch(path: &Path, args: &[OsString], window: SetupWindow) -> std::
         .env("GRAVECORD_SETUP_SPLASH", flag(!window.hidden))
         .env("GRAVECORD_SETUP_INACTIVE", flag(window.inactive))
         .env("GRAVECORD_SETUP_APP_IN_USE", flag(window.app_in_use))
+        .env("GRAVECORD_SETUP_LANGUAGE", dc_intl::locale())
         .creation_flags(
             CREATE_NEW_PROCESS_GROUP
                 | DETACHED_PROCESS

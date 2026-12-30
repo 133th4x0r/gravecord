@@ -232,20 +232,21 @@ fn append_log(dir: &Path, text: &str) {
 
 /// What the user is told when startup fails: the whole error chain, plainly.
 fn fatal_text(error: &anyhow::Error) -> String {
-    format!("gravecord could not start.\n\n{error:#}")
+    format!("{}\n\n{error:#}", dc_intl::tr("gravecord could not start."))
 }
 
 /// A fatal error returned from `main`: written to the active profile's `panic.log`, and shown in a message box
 /// unless this is a capture run, where it stays a logged error and a non-zero exit.
 fn report_fatal(error: &anyhow::Error) {
-    let text = fatal_text(error);
     tracing::error!(error = %format!("{error:#}"), "fatal startup error");
-    eprintln!("{text}");
+    eprintln!("{}", fatal_text(error));
     if let Some(dir) = storage::data_dir() {
         append_log(&dir, &format!("fatal startup error: {error:#}\n"));
     }
     if !storage::is_capture_run() {
-        native_message("gravecord", &text);
+        // Startup may have failed before it came to the language.
+        intl::speak();
+        native_message("gravecord", &fatal_text(error));
     }
 }
 
@@ -732,7 +733,11 @@ fn run() -> Result<()> {
     let (mut instance, instance_error) = match instance::claim() {
         Ok(instance::Launch::Forwarded) => return Ok(()),
         Ok(instance::Launch::Unresponsive) => {
-            native_message("gravecord", instance::NOT_RESPONDING);
+            intl::speak();
+            native_message(
+                "gravecord",
+                dc_intl::tr("gravecord is already running but is not responding. Wait a moment and start it again."),
+            );
             return Ok(());
         }
         Ok(instance::Launch::Primary(instance)) => (instance, None),
