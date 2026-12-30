@@ -78,7 +78,8 @@ pub(super) fn sentence(
     let mut links: Vec<Range<usize>> = Vec::new();
     for (part, around) in dc_intl::format_runs(key, values) {
         let start = text.len();
-        text.push_str(&part);
+        // The Turkish guidelines line puts literal `**` around its link.
+        text.push_str(&part.replace("**", ""));
         if around.as_deref() == Some(tag) {
             links.push(start..text.len());
         }

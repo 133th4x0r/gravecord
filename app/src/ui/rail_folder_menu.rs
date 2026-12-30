@@ -365,6 +365,7 @@ impl Root {
         };
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_max_utf16(NAME_MAX);
             editor.set_placeholder_message("Server Folder");
@@ -405,6 +406,7 @@ impl Root {
         );
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_text(&text);
             editor
@@ -920,5 +922,37 @@ impl Root {
             .with_priority(3)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::super::jump::first_page_tests::{GUILD, root, with_window};
+
+    #[test]
+    fn enter_names_the_folder_as_typed() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    let folder = root.stores.folders.create_folder(&[GUILD], None).unwrap();
+                    root.open_folder_settings(folder, window, cx);
+                });
+            });
+            let (folder, name) = root.read_with(cx, |root, _| {
+                let open = root.rail_folders.settings.as_ref().unwrap();
+                (open.folder, open.name.clone())
+            });
+            name.update(cx, |name, cx| {
+                name.set_text("Friends");
+                name.submit(cx);
+            });
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                assert!(root.rail_folders.settings.is_none());
+                let named = root.stores.folders.folder(folder).unwrap();
+                assert_eq!(named.name.as_deref(), Some("Friends"));
+            });
+        });
     }
 }

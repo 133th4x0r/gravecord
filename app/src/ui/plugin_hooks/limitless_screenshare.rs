@@ -320,6 +320,7 @@ impl Root {
         let make = |resolution: bool, cx: &mut Context<Self>| {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::new(super::super::editor_style(), cx);
+                editor.set_keeps_text(true);
                 editor.set_single_line(true);
                 editor
             });

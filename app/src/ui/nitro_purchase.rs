@@ -1478,6 +1478,7 @@ impl Root {
                 // The slate editor's text is pure white (computed colour of the span in the capture).
                 style.text = "--white".into();
                 let mut editor = Editor::new(style, cx);
+                editor.set_keeps_text(true);
                 editor.set_max_height(px(85.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
                 editor.set_text(DEFAULT_GIFT_MESSAGE);
@@ -6550,6 +6551,7 @@ impl Root {
         }
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(super::editor_style(), cx);
+            ed.set_keeps_text(true);
             ed.set_scrolling_single_line();
             ed.set_placeholder("Search friends".to_owned());
             ed

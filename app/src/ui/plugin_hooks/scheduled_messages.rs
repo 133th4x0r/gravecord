@@ -284,6 +284,7 @@ impl Root {
             style.line_height = 20.;
             style.placeholder = "--input-placeholder-text-default".into();
             let mut ed = Editor::new(style, cx);
+            ed.set_keeps_text(true);
             ed.set_single_line(true);
             ed.set_placeholder("e.g. 15m, 2h, 18:30, or YYYY-MM-DD HH:MM".to_owned());
             ed.set_text("15m");

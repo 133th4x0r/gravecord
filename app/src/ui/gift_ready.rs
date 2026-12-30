@@ -258,6 +258,7 @@ impl Root {
         }
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("J019jZ").to_owned());
             editor

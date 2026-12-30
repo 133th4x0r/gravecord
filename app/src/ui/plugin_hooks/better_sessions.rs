@@ -407,6 +407,7 @@ impl Root {
         });
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_keeps_text(true);
             ed.set_single_line(true);
             ed.set_text(&current);
             ed.set_placeholder(default_name);

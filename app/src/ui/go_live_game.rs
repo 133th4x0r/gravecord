@@ -305,6 +305,7 @@ impl Root {
         let choose_channel = self.call.is_none();
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_message(dc_intl::t!("3jvv+6"));
             editor
         });

@@ -2484,6 +2484,7 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_placeholder("Search Apps & Commands".to_owned());
             editor

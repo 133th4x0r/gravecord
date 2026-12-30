@@ -1931,6 +1931,7 @@ impl Root {
         }
         let field = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_placeholder("Role/Member".to_owned());
             editor

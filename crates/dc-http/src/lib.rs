@@ -177,7 +177,8 @@ fn makes_guild(method: &Method, route: &str) -> bool {
 }
 
 /// Whether a request that may already have reached the server can be sent a second time. A `POST` makes something new
-/// each time, so only those that say the same thing twice are repeated: a read marker, the typing notice, a lookup.
+/// each time, so only those that say the same thing twice are repeated: a read marker, the typing notice, a lookup,
+/// opening the direct messages with one person (the answer is the channel that already exists).
 /// A message of the composer (it has a nonce) is repeated too: one lost after a sleep is worse than one that shows
 /// twice.
 fn repeats_safely(method: &Method, route: &str, body: Option<&Value>) -> bool {
@@ -191,6 +192,10 @@ fn repeats_safely(method: &Method, route: &str, body: Option<&Value>) -> bool {
         || path.ends_with("/post-data")
         || path.ends_with("/refresh-urls")
         || path.ends_with("/preview")
+        || (path == "/users/@me/channels"
+            && body
+                .and_then(|body| body["recipients"].as_array())
+                .is_some_and(|recipients| recipients.len() == 1))
         || (path.ends_with("/messages")
             && body.is_some_and(|body| body["nonce"].is_string()))
 }
@@ -4887,6 +4892,10 @@ mod tests {
         assert!(repeats_safely(&Method::POST, "/channels/1/messages/2/ack", None));
         assert!(repeats_safely(&Method::POST, "/read-states/ack-bulk", None));
         assert!(repeats_safely(&Method::PATCH, "/guilds/1", None));
+        let direct = json!({"recipients": ["2"]});
+        assert!(repeats_safely(&Method::POST, "/users/@me/channels", Some(&direct)));
+        let group = json!({"recipients": ["2", "3"]});
+        assert!(!repeats_safely(&Method::POST, "/users/@me/channels", Some(&group)));
         assert!(repeats_safely(&Method::DELETE, "/channels/1", None));
         for route in [
             "/guilds",

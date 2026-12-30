@@ -978,6 +978,7 @@ impl Root {
         });
         let body = cx.new(|cx| {
             let mut editor = Editor::new(super::message_box_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder("Enter a message...".into());
             editor.set_markdown_preview(true);
             editor.set_max_height(px(360.));

@@ -146,6 +146,7 @@ impl Root {
             style.line_height = 20.;
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
+            editor.set_keeps_text(true);
             editor.set_single_line(true);
             editor.set_placeholder("Search channels, servers, or draft text".to_owned());
             editor

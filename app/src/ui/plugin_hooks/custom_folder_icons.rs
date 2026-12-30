@@ -178,6 +178,7 @@ impl Root {
         });
         let url_ed = cx.new(|cx| {
             let mut e = Editor::new(editor_style(), cx);
+            e.set_keeps_text(true);
             e.set_single_line(true);
             e.set_text(&existing_url);
             e.set_placeholder("Local file path or HTTPS image URL...".to_owned());

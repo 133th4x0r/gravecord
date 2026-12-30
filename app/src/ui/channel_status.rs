@@ -444,6 +444,7 @@ impl Root {
             .to_owned();
         let field = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             // `allowNewLines: false`; `.textArea_hg1IXG` caps height at 80px (minus 22px vertical padding).
             editor.set_single_line(true);
             editor.set_max_height(px(58.));
@@ -855,5 +856,31 @@ mod tests {
                 assert_eq!(span.style, dc_markdown::Style::default());
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::super::jump::first_page_tests::{CHAT, root, with_window};
+
+    #[test]
+    fn enter_leaves_the_typed_status_in_the_field() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            root.update(cx, |root, cx| root.open_channel_status_modal(CHAT, cx));
+            let field = root.read_with(cx, |root, _| {
+                root.channel_status.as_ref().unwrap().field.clone()
+            });
+            field.update(cx, |field, cx| {
+                field.set_text("tea");
+                field.submit(cx);
+            });
+            cx.run_until_parked();
+            // A capture build sends no status for this channel, so the dialog stays; an emptied field would equal the
+            // status the channel has and close it.
+            root.read_with(cx, |root, cx| {
+                assert_eq!(root.channel_status.as_ref().unwrap().field.read(cx).text(), "tea");
+            });
+        });
     }
 }

@@ -110,6 +110,7 @@ impl Root {
             }
             let ed = cx.new(|cx| {
                 let mut e = Editor::new(editor_style(), cx);
+                e.set_keeps_text(true);
                 e.set_single_line(true);
                 e.set_placeholder("Filter plugins...".to_owned());
                 e
