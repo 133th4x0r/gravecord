@@ -440,6 +440,7 @@ impl Root {
                 );
             }
         }
+        self.name_activities();
         cx.notify();
     }
 

@@ -34,8 +34,8 @@ pub(crate) struct Route {
 
 #[derive(Clone, Default)]
 pub(crate) struct History {
-    back: Vec<Route>,
-    forward: Vec<Route>,
+    pub(super) back: Vec<Route>,
+    pub(super) forward: Vec<Route>,
     /// Set while a back/forward step applies its route, so the step itself is not recorded.
     pub(super) replaying: bool,
 }
