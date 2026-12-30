@@ -1391,7 +1391,7 @@ impl Root {
             .as_deref()
             .and_then(super::billing::medium_date)
             .or_else(|| sub.current_period_end.clone())
-            .unwrap_or_else(|| "next billing date".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("next billing date").to_owned());
         let active_plan = self.nitro.plans.iter().find(|p| p.id == sub.plan_id);
         let yearly = active_plan.is_some_and(|p| p.is_yearly());
         let period_word = if yearly { "year" } else { "month" };
@@ -1424,7 +1424,7 @@ impl Root {
             renewal_date,
             renewal_rate: None,
             boost_count: boost_count.max(1),
-            boost_price: "Calculating...".to_owned(),
+            boost_price: dc_intl::tr("Calculating...").to_owned(),
             yearly,
             kept_items,
             details_expanded: true,
@@ -1465,7 +1465,7 @@ impl Root {
                 self.nitro_mgmt_overlay = None;
                 self.refresh_subscriptions();
                 self.refresh_boost_slots();
-                self.show_success_toast("Subscription updated.".to_owned(), cx);
+                self.show_success_toast(dc_intl::tr("Subscription updated.").to_owned(), cx);
             } else {
                 let msg = inner["message"]
                     .as_str()
@@ -1855,7 +1855,7 @@ impl Root {
                                         }
                                     }))
                                     .child(if is_busy {
-                                        "Canceling...".to_owned()
+                                        dc_intl::tr("Canceling...").to_owned()
                                     } else {
                                         confirm_cta
                                     }),
@@ -2121,7 +2121,7 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(if is_busy {
-                                        "Applying..."
+                                        dc_intl::tr("Applying...")
                                     } else if is_applied {
                                         dc_intl::t("BddRzS")
                                     } else {
@@ -2752,9 +2752,9 @@ impl Root {
                         dc_intl::tr("Nitro Badge"),
                     ),
                     ("nitroplan_custom_profiles_and_more", dc_intl::tr("Custom Profiles")),
-                    ("nitroplan_custom_emoji_anywhere", "Custom Emoji & Stickers"),
+                    ("nitroplan_custom_emoji_anywhere", dc_intl::tr("Custom Emoji & Stickers")),
                     ("boost_gem", dc_intl::tr("2 Server Boosts")),
-                    ("golive_tab_screen", "HD Screen Share"),
+                    ("golive_tab_screen", dc_intl::tr("HD Screen Share")),
                     ("nitroplan_1gb_uploads", "500MB File Uploads"),
                 ]
                 .map(|(art, text)| (art, crate::ui::message_text::filled(text)));

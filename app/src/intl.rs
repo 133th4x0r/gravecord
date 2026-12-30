@@ -474,12 +474,22 @@ mod tests {
         let own: serde_json::Map<String, serde_json::Value> = serde_json::from_str(dc_intl::en_us_json()[1]).unwrap();
         let texts: std::collections::HashSet<String> =
             sources.values().flat_map(|source| scan::literals(source)).map(|literal| literal.text).collect();
+        // A text drawn in parts stands in the source as its parts.
+        let in_parts = |key: &str| {
+            include_str!("../../crates/dc-intl/data/own/en-US.txt")
+                .lines()
+                .filter_map(|line| line.split_once(" = "))
+                .find(|(known, _)| *known == key)
+                .is_some_and(|(_, message)| {
+                    message.contains("</") && message.split(['<', '>']).step_by(2).all(|part| texts.contains(part))
+                })
+        };
         let unused: Vec<&String> = own
             .keys()
             .filter(|key| {
                 let by_text = dc_intl::en_us_text(key)
                     .is_some_and(|text| dc_intl::keys_of(text).any(|known| known == *key) && texts.contains(text));
-                !by_text && !texts.contains(*key)
+                !by_text && !texts.contains(*key) && !in_parts(key)
             })
             .collect();
         assert!(unused.is_empty(), "nothing looks these up: {unused:#?}");

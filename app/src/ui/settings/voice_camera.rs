@@ -344,7 +344,7 @@ impl Root {
                         if let Some(camera) = &test.camera
                             && camera.finished()
                         {
-                            test.error = camera.error().or(Some("The camera stopped.".to_owned()));
+                            test.error = camera.error().or(Some(dc_intl::tr("The camera stopped.").to_owned()));
                             test.camera = None;
                             cx.notify();
                         }

@@ -31,7 +31,7 @@ Xbox
 YouTube
 gg sans
 https://discord.gg/example
- FPS
+FPS
 {:.1} MB
 {:.2} KB
 {:.2} MB
@@ -132,3 +132,46 @@ ui/plugin_hooks/discord_dev_banner.rs	Stable
 ui/settings/actions.rs	Analytics
 ui/settings/actions.rs	Zendesk
 ui/settings/search.rs	Updates
+# Names, made up values and what the wire says.
+Letterboxd
+Amazon Music
+Mastodon
+DPDFNet
+Discord API
+HDR
+720p & 60fps
+1440p & 60fps
+WUMP-AAAAA-BBBBB-CCCCC
+ui/settings/account_dialogs.rs	Downloads
+ui/settings/clips.rs	Discord Clips
+ui/settings/clips.rs	Videos
+ui/settings/clips/engine.rs	No storage location
+ui/settings/clips/engine.rs	No clips storage location is configured
+ui/settings/connection_dialogs.rs	TXT
+ui/settings/billing.rs	US
+ui/settings/keybinds.rs	SOUNDBOARD
+ui/settings/keybinds.rs	UNASSIGNED
+ui/settings/nitro_page.rs	RSXQYO
+ui/settings/search.rs	Gravecord, clip that
+ui/settings/pages.rs	Disabling
+ui/settings/pages.rs	Country/Region: United States
+ui/settings/pages.rs	English, USEnglish, US
+ui/settings/pages.rs	gravecord fixture
+ui/settings/appearance.rs	Make your Discord look *juuusst* right
+ui/settings/connections.rs	Iwbtgk
+ui/settings/gift_inventory_page.rs	Patron
+ui/settings/gift_inventory_page.rs	Champion
+ui/settings/gift_inventory_page.rs	Luminary
+ui/settings/gift_inventory_page.rs	Legend
+ui/settings/nitro_mgmt.rs	Dec 20, 2026
+ui/settings/nitro_mgmt.rs	Dec 31, 2026
+ui/settings/nitro_mgmt.rs	Next renewal: Dec 20, 2026 ($9.99/mo)
+ui/settings/nitro_mgmt.rs	Visa ending in 4242
+ui/settings/search.rs	Account Removal
+# Captured pieces of messages that are put together when they are drawn.
+ui/settings/pages.rs	Mobile notification delay, allow playback and usage of /tts command, and more
+ui/settings/pages.rs	Automatic Gain Control, Advanced Voice Activity, Bypass System Audio Input Processing, and more
+ui/settings/pages.rs	Stream Attenuation, Stream Attenuation Strength, and more
+ui/settings/pages.rs	Camera On, Camera Off, Voice Disconnected, and more
+ui/settings/pages.rs	and select
+ui/settings/pages.rs	Chat Message Display

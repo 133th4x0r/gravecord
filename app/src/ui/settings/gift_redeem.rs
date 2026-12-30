@@ -924,7 +924,7 @@ impl Root {
                             .items_center()
                             .gap(px(4.))
                             .child(icon("gift_sound_effect", 12., "--text-brand"))
-                            .child("Includes Sound Effect"),
+                            .child(dc_intl::tr("Includes Sound Effect")),
                     );
                 }
                 if info.emoji_id.is_some() || info.emoji_name.is_some() {
@@ -947,7 +947,7 @@ impl Root {
                             .items_center()
                             .gap(px(4.))
                             .child(icon("msg_react", 12., "--text-brand"))
-                            .child(format!("{emoji_txt} Confetti")),
+                            .child(dc_intl::msg!("gifts.confetti", emoji = emoji_txt)),
                     );
                 }
                 if any_pill {

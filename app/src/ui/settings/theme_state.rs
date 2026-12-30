@@ -450,7 +450,7 @@ impl Root {
             if let Ok(text) = serde_json::to_string_pretty(&preset)
                 && std::fs::write(&path, text).is_ok()
             {
-                self.put_app_toast(format!("Saved theme to {}", path.display()), true, cx);
+                self.put_app_toast(dc_intl::msg!("settings.theme-saved", path = path.display()), true, cx);
             }
         }
     }

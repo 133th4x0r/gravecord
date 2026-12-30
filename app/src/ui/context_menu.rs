@@ -8874,7 +8874,7 @@ impl Root {
                     .stores
                     .guild(guild)
                     .map(|g| g.name.clone())
-                    .unwrap_or_else(|| format!("Server {guild}"));
+                    .unwrap_or_else(|| dc_intl::msg!("boosts.server", id = guild));
                 let subtitle = if started {
                     dc_intl::t("fJwWVt").to_owned()
                 } else {

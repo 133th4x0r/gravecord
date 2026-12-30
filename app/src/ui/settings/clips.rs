@@ -1948,7 +1948,7 @@ impl Root {
                     }))
                     .child(button(
                         "clips-open-gallery-button",
-                        "Open Clips Gallery",
+                        dc_intl::tr("Open Clips Gallery"),
                         ButtonKind::Secondary,
                     )),
             )

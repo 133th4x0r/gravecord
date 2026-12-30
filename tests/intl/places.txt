@@ -438,3 +438,39 @@ drawn ui/settings/mods.rs fn import_file
 drawn ui/settings/mods.rs fn label
 drawn ui/settings/search.rs const PLUGINS_TITLES
 drawn ui/settings.rs entry
+
+# The settings.
+drawn FileFilter.name
+hidden Call.method
+hidden .font_family
+hidden ui/settings/clips/engine.rs .note
+hidden ui/settings/clips/engine.rs let line
+hidden crate::inert::skip
+hidden crate::inert::note
+hidden ui/settings/clips/engine.rs SaveFailure::Error
+hidden premium::format_currency
+hidden ui/settings/connection_card.rs = last_url
+hidden ui/settings/connection_dialogs.rs = last_url
+hidden ui/settings/connection_link.rs = last_url
+hidden ui/settings/account_dialogs.rs = last
+hidden ui/settings/gift_redeem.rs = last
+hidden ui/settings/gift_inventory_page.rs String.match
+hidden ui/settings/search_terms.rs const TERMS
+hidden ui/settings/voice.rs const WINDOWS_KEYS
+hidden ui/settings/voice.rs fn windows_key_name
+hidden ui/settings/voice.rs fn windows_code
+hidden ui/settings/voice.rs fn shortcut_text
+hidden ui/settings/notifications_page.rs const TTS_TYPES
+hidden ui/settings/voice_camera/background/clip.rs *
+hidden ui/settings/voice_camera.rs dc_media::Error::Unsupported
+drawn ui/settings/keybinds.rs fn plugin_action
+drawn ui/settings/clips.rs .switch_row
+drawn ui/settings/render.rs const NOISE_DESCRIPTION
+drawn ui/settings/render.rs Switch.label
+drawn ui/settings/render.rs Switch.description
+drawn ui/settings/voice.rs Switch.label
+drawn ui/settings/clips.rs const DECOUPLED_DESCRIPTION
+drawn ui/settings/clips.rs const DECOUPLED_MIC_DESCRIPTION
+drawn ui/settings/clips.rs const AUTOCLIP_DESCRIPTION
+drawn ui/settings/clips.rs const VOICE_COMMAND_DESCRIPTION
+drawn ui/settings/clips.rs const VOICE_COMMAND_CALL_DESCRIPTION

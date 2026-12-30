@@ -2290,7 +2290,7 @@ impl Root {
                                     )
                                     .child(text(15., 20., 700., "--text-strong").child(
                                         if invoice_loading {
-                                            "Calculating...".to_owned()
+                                            dc_intl::tr("Calculating...").to_owned()
                                         } else {
                                             total_text
                                         },
