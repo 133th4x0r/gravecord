@@ -531,3 +531,7 @@ hidden ui/settings/theme_state.rs fn save_current_custom_theme_file
 hidden themes.rs = store_error
 hidden ui/checkpoint_data.rs TraitOption.name_en
 hidden ui/checkpoint_data.rs TraitOption.name_tr
+
+# Values of plugin settings as they are saved; their labels are drawn from the registry.
+hidden plugins/keyword_notify.rs fn as_str
+hidden ui/plugin_hooks/moyai.rs Config.quality

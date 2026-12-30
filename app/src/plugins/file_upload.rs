@@ -110,7 +110,7 @@ impl ServiceType {
             Self::Filebin => "filebin.net",
             Self::PixelVault => "PixelVault",
             Self::PixelDrain => "PixelDrain",
-            Self::ShareX => "ShareX Custom Uploader",
+            Self::ShareX => dc_intl::tr("ShareX Custom Uploader"),
             Self::WebDav => "WebDAV (Nextcloud/Owncloud)",
         }
     }

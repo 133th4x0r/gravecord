@@ -899,13 +899,13 @@ impl Root {
                 ));
                 svc_fields.push(self.file_upload_toggle_row(
                     "ziplineStripExtension",
-                    "Strip file extension",
+                    dc_intl::tr("Strip file extension"),
                     cfg.zipline_strip_extension,
                     cx,
                 ));
                 svc_fields.push(self.file_upload_toggle_row(
                     "ziplineOriginalName",
-                    "Keep original file name",
+                    dc_intl::tr("Keep original file name"),
                     cfg.zipline_original_name,
                     cx,
                 ));
@@ -1066,7 +1066,7 @@ impl Root {
                 ));
                 svc_fields.push(self.file_upload_toggle_row(
                     "s3ForcePathStyle",
-                    "Use path-style S3 URLs",
+                    dc_intl::tr("Use path-style S3 URLs"),
                     cfg.s3_force_path_style,
                     cx,
                 ));
@@ -1226,7 +1226,7 @@ impl Root {
             ServiceType::WebDav => {
                 svc_fields.push(self.labeled_input(
                     "webdavUrl",
-                    "WebDAV URL",
+                    dc_intl::tr("WebDAV URL"),
                     cfg.webdav_url.clone(),
                     "https://cloud.example.com/remote.php/dav/files/user",
                     false,
@@ -1428,7 +1428,7 @@ impl Root {
                     .text_size(px(13.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Upload Service"),
+                    .child(dc_intl::tr("Upload Service")),
             )
             .child(div().flex().flex_wrap().gap(px(6.)).children(service_chips))
             .children(svc_fields)
@@ -1442,7 +1442,7 @@ impl Root {
                     .gap(px(6.))
                     .child(self.file_upload_toggle_row(
                         "disableFallbacks",
-                        "Disable fallback upload services",
+                        dc_intl::tr("Disable fallback upload services"),
                         cfg.disable_fallbacks,
                         cx,
                     ))
@@ -1454,13 +1454,13 @@ impl Root {
                     ))
                     .child(self.file_upload_toggle_row(
                         "autoSend",
-                        "Insert uploaded URL in chat input",
+                        dc_intl::tr("Insert uploaded URL in chat input"),
                         cfg.auto_send,
                         cx,
                     ))
                     .child(self.file_upload_toggle_row(
                         "autoFormat",
-                        "Wrap inserted URL in angle brackets",
+                        dc_intl::tr("Wrap inserted URL in angle brackets"),
                         cfg.auto_format,
                         cx,
                     ))
@@ -1478,7 +1478,7 @@ impl Root {
                     ))
                     .child(self.file_upload_toggle_row(
                         "stripQueryParams",
-                        "Strip query params from uploaded URLs",
+                        dc_intl::tr("Strip query params from uploaded URLs"),
                         cfg.strip_query_params,
                         cx,
                     ))
@@ -1527,7 +1527,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Fallback Order"),
+                                    .child(dc_intl::tr("Fallback Order")),
                             )
                             .child(
                                 action_chip("fu-fb-reset", dc_intl::tr("Reset to default"), false, false)

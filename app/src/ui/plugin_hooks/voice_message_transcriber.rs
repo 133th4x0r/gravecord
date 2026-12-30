@@ -910,7 +910,7 @@ impl Root {
             buttons.push(modal::button(
                 "voice-transcribe-timestamps",
                 if timestamps {
-                    "Hide Timestamps"
+                    dc_intl::tr("Hide Timestamps")
                 } else {
                     "Show Timestamps"
                 },

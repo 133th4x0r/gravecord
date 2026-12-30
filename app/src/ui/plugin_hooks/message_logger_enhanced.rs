@@ -1436,7 +1436,7 @@ impl Root {
             ("mle-menu-profile", "Open user profile", MenuRun::Profile),
             (
                 "mle-menu-content",
-                "Copy Content",
+                dc_intl::tr("Copy Content"),
                 MenuRun::Copy(text("content")),
             ),
             ("mle-menu-user", dc_intl::tr("Copy User ID"), MenuRun::Copy(author)),
@@ -1745,11 +1745,11 @@ impl Root {
             .gap(px(16.))
             .child(folder(
                 "imageCacheDir",
-                "Select saved images directory",
+                dc_intl::tr("Select saved images directory"),
                 images,
                 cx,
             ))
-            .child(folder("logsDir", "Select logs directory", logs, cx))
+            .child(folder("logsDir", dc_intl::tr("Select logs directory"), logs, cx))
             .child(
                 div()
                     .flex()
@@ -1897,7 +1897,7 @@ impl Root {
                 } else {
                     (&settings.ignore.whitelisted, &settings.ignore.blacklisted)
                 };
-                let name = if black { "Blacklist" } else { "Whitelist" };
+                let name = if black { dc_intl::tr("Blacklist") } else { dc_intl::tr("Whitelist") };
                 let blocked = list.iter().all(|id| listed(own, *id));
                 let opposite = list.iter().any(|id| listed(other, *id));
                 let label = if opposite {

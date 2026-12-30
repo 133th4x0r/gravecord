@@ -44,7 +44,6 @@ notifications/taskbar.rs
 plugins.rs
 plugins/add_attachments.rs
 plugins/backup.rs
-plugins/better_backreading.rs
 plugins/better_forwards.rs
 plugins/better_image_editor.rs
 plugins/better_sessions.rs
@@ -64,10 +63,7 @@ plugins/font_loader.rs
 plugins/friendship_ranks.rs
 plugins/gif_collections.rs
 plugins/gif_maker.rs
-plugins/gif_provider.rs
-plugins/google_that.rs
 plugins/keyboard_navigation.rs
-plugins/keyword_notify.rs
 plugins/limitless_screenshare.rs
 plugins/loading_quotes.rs
 plugins/login_with_qr.rs
@@ -186,7 +182,6 @@ ui/plugin_hooks.rs
 ui/plugin_hooks/account_panel.rs
 ui/plugin_hooks/add_attachments.rs
 ui/plugin_hooks/advanced_permissions.rs
-ui/plugin_hooks/better_activities.rs
 ui/plugin_hooks/better_backreading.rs
 ui/plugin_hooks/better_forwards.rs
 ui/plugin_hooks/better_image_editor.rs
@@ -283,7 +278,6 @@ ui/plugin_hooks/mic_loopback_tester.rs
 ui/plugin_hooks/more_commands.rs
 ui/plugin_hooks/more_stickers.rs
 ui/plugin_hooks/more_user_tags.rs
-ui/plugin_hooks/moyai.rs
 ui/plugin_hooks/music_controls.rs
 ui/plugin_hooks/music_rich_presence.rs
 ui/plugin_hooks/mute_channel_mentions.rs
@@ -340,7 +334,6 @@ ui/plugin_hooks/sticker_blocker.rs
 ui/plugin_hooks/streaks.rs
 ui/plugin_hooks/text_replace.rs
 ui/plugin_hooks/timezones.rs
-ui/plugin_hooks/title.rs
 ui/plugin_hooks/toast_notifications.rs
 ui/plugin_hooks/translate.rs
 ui/plugin_hooks/translate_plus.rs
@@ -369,7 +362,6 @@ ui/profile_editor/banner.rs
 ui/profile_editor/styles.rs
 ui/profile_editor/upload.rs
 ui/quest_copy.rs
-ui/quests.rs
 ui/research_survey.rs
 ui/rest_captcha.rs
 ui/role_connection_verify.rs

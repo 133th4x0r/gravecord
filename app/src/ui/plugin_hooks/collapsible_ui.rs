@@ -185,7 +185,7 @@ impl Root {
                 if cfg.user_area_collapsed {
                     "Expand User Area"
                 } else {
-                    "Collapse User Area"
+                    dc_intl::tr("Collapse User Area")
                 },
                 "userAreaCollapsed",
             ),

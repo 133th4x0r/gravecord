@@ -665,7 +665,7 @@ impl Root {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-muted"))
-                                    .child("CHANNEL OPENING POSITION"),
+                                    .child(dc_intl::uppercase(dc_intl::tr("Channel Opening Position"))),
                             )
                             .children(rows),
                     ),

@@ -205,7 +205,7 @@ impl Root {
                         let sid_vol_down = sid.to_owned();
                         let sid_vol_up = sid.to_owned();
                         let file_label = if ov.file_path.is_empty() {
-                            "Discord default".to_owned()
+                            dc_intl::tr("Discord default").to_owned()
                         } else {
                             std::path::Path::new(&ov.file_path)
                                 .file_name()

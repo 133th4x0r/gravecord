@@ -40,7 +40,7 @@ pub(super) fn items(prioritize: bool, in_guild: bool) -> Vec<Entry> {
     view.disabled = !in_guild;
     let mut check = Row::new(
         Act::PluginPrioritizeServerProfile,
-        "Prioritize Server Profile",
+        dc_intl::tr("Prioritize Server Profile"),
     );
     check.check = Some(prioritize);
     vec![Entry::Row(view), Entry::Row(check)]

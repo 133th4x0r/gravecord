@@ -52,7 +52,7 @@ impl Mode {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::None => dc_intl::tr("None"),
-            Self::Caption => "Caption",
+            Self::Caption => dc_intl::tr("Caption"),
             Self::Bubble => dc_intl::tr("Bubble"),
         }
     }

@@ -213,7 +213,7 @@ impl Root {
         if let Some(content) = open.content.clone() {
             buttons.push(modal::button(
                 "view-raw-copy-content",
-                "Copy Content",
+                dc_intl::tr("Copy Content"),
                 Tone::Secondary,
                 move |this, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));

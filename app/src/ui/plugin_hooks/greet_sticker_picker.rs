@@ -42,7 +42,7 @@ pub(in crate::ui) fn items(message: bool) -> Vec<Entry> {
     normal.check = Some(message);
     normal.radio = true;
     let mut out = vec![
-        Entry::Heading("Greet Mode"),
+        Entry::Heading(dc_intl::tr("Greet Mode")),
         Entry::Row(greet),
         Entry::Row(normal),
         Entry::Separator,

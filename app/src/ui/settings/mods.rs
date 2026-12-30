@@ -252,9 +252,44 @@ fn row(title: impl Into<SharedString>, description: &str, control: impl IntoElem
         .into_any_element()
 }
 
+/// Whether `text` or its message in the chosen language has `query` in it, ignoring case.
+fn reads(text: &'static str, query: &str) -> bool {
+    text.to_lowercase().contains(&query.to_lowercase())
+        || dc_intl::lowercase(dc_intl::tr(text)).contains(&dc_intl::lowercase(query))
+}
+
+/// What a plugin's card, tags and settings say in the chosen language, in small letters and a line each. Every frame
+/// of a search reads all of them, so they are kept until the language changes.
+fn shown_texts(def: &Def) -> Rc<str> {
+    thread_local! {
+        static TEXTS: RefCell<(u64, HashMap<&'static str, Rc<str>>)> = RefCell::default();
+    }
+    TEXTS.with_borrow_mut(|(generation, texts)| {
+        if *generation != dc_intl::generation() {
+            *generation = dc_intl::generation();
+            texts.clear();
+        }
+        let made = || {
+            let tags = plugins::tags_for(def.id).iter().map(|tag| tag.label());
+            let settings = def
+                .settings
+                .iter()
+                .flat_map(|setting| [setting.label, setting.description]);
+            let lines: Vec<String> = std::iter::once(def.description)
+                .chain(tags)
+                .chain(settings)
+                .map(|text| dc_intl::lowercase(dc_intl::tr(text)))
+                .collect();
+            lines.join("\n").into()
+        };
+        texts.entry(def.id).or_insert_with(made).clone()
+    })
+}
+
 /// The settings that the plugin search matches: name (including compact/acronym), description, authors, tags, and
-/// setting labels, ignoring case.
+/// setting labels, ignoring case. Descriptions, tags and settings are found by their English and by their shown text.
 fn matches(def: &Def, query: &str) -> bool {
+    let shown = dc_intl::lowercase(query.trim());
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
@@ -282,6 +317,7 @@ fn matches(def: &Def, query: &str) -> bool {
             .settings
             .iter()
             .any(|setting| found(setting.label) || found(setting.description))
+        || (dc_intl::locale() != dc_intl::DEFAULT_LOCALE && shown_texts(def).contains(&shown))
 }
 
 fn filter_plugins(
@@ -457,7 +493,7 @@ impl Root {
             .mods
             .search
             .as_ref()
-            .map(|editor| editor.read(cx).text().trim().to_lowercase())
+            .map(|editor| editor.read(cx).text().trim().to_owned())
             .unwrap_or_default()
     }
 
@@ -466,7 +502,7 @@ impl Root {
             .mods
             .tag_search
             .as_ref()
-            .map(|editor| editor.read(cx).text().trim().to_lowercase())
+            .map(|editor| editor.read(cx).text().trim().to_owned())
             .unwrap_or_default()
     }
 
@@ -1119,9 +1155,7 @@ impl Root {
                 let matched_tags: Vec<PluginTag> = PluginTag::ALL
                     .iter()
                     .copied()
-                    .filter(|tag| {
-                        tag_query.is_empty() || tag.label().to_lowercase().contains(tag_query)
-                    })
+                    .filter(|tag| tag_query.is_empty() || reads(tag.label(), tag_query))
                     .collect();
                 if matched_tags.is_empty() {
                     div()
@@ -2535,6 +2569,43 @@ mod tests {
         let bf = plugins::def("BetterFolders").unwrap();
         assert!(matches(bf, "better folders"));
         assert!(matches(bf, "bf"));
+    }
+
+    /// The search finds a plugin by what its card says in the chosen language, and still by its English. The language
+    /// is the whole process's, so the check runs in one of its own.
+    #[test]
+    fn the_search_reads_the_chosen_language() {
+        const CHILD: &str = "GRAVECORD_TEST_PLUGIN_SEARCH_LANGUAGE";
+        const NAME: &str = "the_search_reads_the_chosen_language";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let def = plugins::def("StickerBlocker").unwrap();
+        assert!(!matches(def, "engellenen"));
+        dc_intl::set_locale("tr");
+        assert!(matches(def, "engellenen \u{e7}\u{131}kartmalar"));
+        assert!(matches(def, "ENGELLENEN \u{c7}IKARTMALAR"));
+        assert!(matches(def, "blocked stickers"));
+        assert!(!matches(def, "g\u{f6}rev kutucuklar\u{131}"));
+        assert!(reads("Any", "any"));
+        dc_intl::set_locale(dc_intl::DEFAULT_LOCALE);
+        assert!(!matches(def, "engellenen"));
+        // Every description has a Turkish text of its own, so none is left in English.
+        dc_intl::set_locale("tr");
+        let left: Vec<&str> = plugins::DEFS
+            .iter()
+            .filter(|def| !def.description.is_empty() && dc_intl::tr(def.description) == def.description)
+            .map(|def| def.id)
+            .collect();
+        assert_eq!(left, Vec::<&str>::new());
     }
 
     #[test]

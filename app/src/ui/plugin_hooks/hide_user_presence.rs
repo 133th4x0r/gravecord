@@ -82,7 +82,7 @@ impl Root {
             return "Add a user".to_owned();
         }
         let Some(id) = user_id(entry) else {
-            return "User ID".to_owned();
+            return dc_intl::tr("User ID").to_owned();
         };
         if self
             .stores

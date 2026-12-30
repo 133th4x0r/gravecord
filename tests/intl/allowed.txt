@@ -175,3 +175,60 @@ ui/settings/pages.rs	Stream Attenuation, Stream Attenuation Strength, and more
 ui/settings/pages.rs	Camera On, Camera Off, Voice Disconnected, and more
 ui/settings/pages.rs	and select
 ui/settings/pages.rs	Chat Message Display
+# Programs, services, sites and color schemes the plugins name.
+OGG (.ogg)
+MP3 (.mp3)
+WAV (.wav)
+Ctrl
+Discodo
+Questify
+Oneko
+Zipline
+E-Z Host
+Nest
+Litterbox
+WebDAV (Nextcloud/Owncloud)
+Nextcloud
+Equicord Toolbox
+Google
+Bing
+Yahoo
+Baidu
+Yandex
+Ecosia
+Ask
+AOL
+URL
+HD
+Tidal
+Project X
+Equicord
+Suncord
+Vencord
+Brave
+Wikipedia
+Startpage
+Kagi
+Dark Plus
+Light Plus
+Catppuccin Mocha
+Dracula
+GitHub Dark
+GitHub Light
+Gruvbox Dark
+Material Darker
+Monokai
+Nord
+One Dark Pro
+Rose Pine
+Solarized Dark
+Solarized Light
+Tokyo Night
+Vitesse Dark
+Ayu Dark
+Tenor
+Giphy
+Klipy
+Toki
+Sitelen
+Shavian

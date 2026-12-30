@@ -238,15 +238,15 @@ fn silent_typing_options() -> Vec<super::super::slash::Opt> {
     for (name, description) in [
         (
             "chat-bar-indicators",
-            "Hide other users' typing indicators from above the chat bar.",
+            dc_intl::tr("Hide other users' typing indicators from above the chat bar."),
         ),
         (
             "members-list-indicators",
-            "Hide other users' typing indicators from the members list.",
+            dc_intl::tr("Hide other users' typing indicators from the members list."),
         ),
         (
             "dm-list-indicators",
-            "Hide typing indicators on conversations in the Direct Messages list.",
+            dc_intl::tr("Hide typing indicators on conversations in the Direct Messages list."),
         ),
         (
             "chat-icon",

@@ -498,10 +498,10 @@ impl Root {
             .flex()
             .flex_col()
             .child(preview)
-            .child(switch_row("quoter-gray", "Grayscale", None, gray, true, cx))
+            .child(switch_row("quoter-gray", dc_intl::tr("Grayscale"), None, gray, true, cx))
             .child(switch_row(
                 "quoter-gif",
-                "Save as GIF",
+                dc_intl::tr("Save as GIF"),
                 Some("Saves/Sends the image as a GIF instead of a PNG"),
                 gif,
                 true,
@@ -509,7 +509,7 @@ impl Root {
             ))
             .child(switch_row(
                 "quoter-watermark",
-                "Show Watermark",
+                dc_intl::tr("Show Watermark"),
                 None,
                 watermark_on,
                 !watermark_on,

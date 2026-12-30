@@ -423,8 +423,8 @@ impl Root {
                     ))
                     .child(switch_row(
                         format!("keyword-bots-{at}"),
-                        "Ignore Bots",
-                        "Ignore messages from bots",
+                        dc_intl::tr("Ignore Bots"),
+                        dc_intl::tr("Ignore messages from bots"),
                         entry.ignore_bots,
                         cx,
                         move |on| {
@@ -466,7 +466,7 @@ impl Root {
         ids: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = if white { "Whitelist" } else { "Blacklist" };
+        let name = if white { dc_intl::tr("Whitelist") } else { dc_intl::tr("Blacklist") };
         let mut list = div().flex().flex_col().gap(px(5.)).child(
             div()
                 .flex()
@@ -724,9 +724,9 @@ fn priority_select(at: usize, priority: List, cx: &mut Context<Root>) -> AnyElem
                     .text_size(px(16.))
                     .text_color(color("--text-default"))
                     .child(if list == List::Whitelist {
-                        "Whitelist"
+                        dc_intl::tr("Whitelist")
                     } else {
-                        "Blacklist"
+                        dc_intl::tr("Blacklist")
                     }),
             )
     };
