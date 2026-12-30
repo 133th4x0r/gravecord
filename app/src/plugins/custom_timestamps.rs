@@ -169,7 +169,11 @@ fn format_moment_inner(
         if rest.starts_with('[')
             && let Some(end) = rest.find(']')
         {
-            out.push_str(dc_intl::tr(&rest[1..end]));
+            out.push_str(match &rest[1..end] {
+                "Today at" => dc_intl::tr("Today at"),
+                "Yesterday at" => dc_intl::tr("Yesterday at"),
+                other => other,
+            });
             rest = &rest[end + 1..];
             continue;
         }

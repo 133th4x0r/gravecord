@@ -184,9 +184,9 @@ impl Root {
                 .when(disabled, |el| el.opacity(0.45))
                 .child(icon("chat_bubble", 14., "--channels-default"));
             let chat_tip = if is_self {
-                "Open your Saved Messages".to_owned()
+                dc_intl::tr("Open your Saved Messages").to_owned()
             } else {
-                format!("Open DM with {label}")
+                dc_intl::msg!("plugin.voice-buttons.open-dm-with", label = label)
             };
             row = row.child(self.with_tip(
                 format!("vb-chat-tip-{channel_id}-{user_id}"),
@@ -200,7 +200,7 @@ impl Root {
             added = true;
             let action = if effective_mute {
                 if use_server_mute {
-                    "Unserver Mute"
+                    dc_intl::tr("Unserver Mute")
                 } else {
                     dc_intl::t("6QK4H+")
                 }
@@ -209,7 +209,11 @@ impl Root {
             } else {
                 dc_intl::t("w4m945")
             };
-            let tip = format!("{action} {}", if is_self { "yourself" } else { &label });
+            let tip = dc_intl::msg!(
+                "plugin.voice-buttons.tip",
+                action = action,
+                name = if is_self { dc_intl::tr("yourself") } else { &label }
+            );
             let tint = if effective_mute {
                 "--status-danger"
             } else {
@@ -271,7 +275,7 @@ impl Root {
             added = true;
             let action = if effective_deaf {
                 if use_server_deafen {
-                    "Unserver Deafen"
+                    dc_intl::tr("Unserver Deafen")
                 } else {
                     dc_intl::tr("Undeafen")
                 }
@@ -280,7 +284,11 @@ impl Root {
             } else {
                 dc_intl::tr("Deafen")
             };
-            let tip = format!("{action} {}", if is_self { "yourself" } else { &label });
+            let tip = dc_intl::msg!(
+                "plugin.voice-buttons.tip",
+                action = action,
+                name = if is_self { dc_intl::tr("yourself") } else { &label }
+            );
             let tint = if effective_deaf {
                 "--status-danger"
             } else {

@@ -2513,7 +2513,7 @@ impl Root {
         .chain(self.keyword_notify_tab().then(|| {
             (
                 InboxTab::Keywords,
-                super::plugin_hooks::KEYWORD_TAB_LABEL.to_owned(),
+                dc_intl::tr(super::plugin_hooks::KEYWORD_TAB_LABEL).to_owned(),
             )
         }))
         .map(|(which, label)| {

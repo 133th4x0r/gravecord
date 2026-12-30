@@ -375,19 +375,8 @@ hidden crates/dc-state/display_name_styles.rs fn face
 own net/song_spotlight.rs *
 own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
-own ui/plugin_hooks/last_online.rs fn text
 own ui/server_members.rs let plural
 own ui/login.rs .notice#1
-own ui/plugin_hooks/last_online.rs Self.label
-own ui/plugin_hooks/login_with_qr.rs const IMAGE_FILTERS
-own ui/plugin_hooks/more_commands.rs *
-own ui/plugin_hooks/more_user_tags.rs *
-own ui/plugin_hooks/quick_theme_switcher.rs *
-own ui/plugin_hooks/remix_revived.rs const IMAGE_FILTERS
-own ui/plugin_hooks/scheduled_messages.rs *
-own ui/plugin_hooks/show_badges_in_chat.rs const DISCORD_BADGES
-own ui/plugin_hooks/silent_typing.rs const MENU_CHECKS
-own ui/plugin_hooks/sticker_blocker.rs *
 own ui/server_audit.rs fn calendar
 own ui/settings/render.rs const NOISE_DESCRIPTION
 own ui/shop/game_servers.rs let price_line
@@ -547,7 +536,6 @@ drawn plugins/client_theme.rs const PRESETS
 drawn ui/plugin_hooks.rs const CANCEL_FRIEND_REQUEST
 drawn plugins/better_image_editor.rs let label
 hidden plugins/experiments.rs Definition.buckets
-hidden plugins/custom_timestamps.rs *
 hidden ui/plugin_hooks/better_image_editor.rs fn purpose_kind
 # Names and groups of experiments and of sticker characters, as their sources give them.
 hidden plugins/experiments_table.rs *
@@ -562,3 +550,30 @@ drawn ui/plugin_hooks/custom_timestamps.rs const FIELDS
 drawn ui/plugin_hooks/download_all.rs const DOWNLOAD_ALL
 drawn ui/plugin_hooks/friend_tags.rs const HEADER_LABEL
 hidden crates/dc-overlay/layout.rs const VIDEO
+hidden ui/plugin_hooks/global_badges.rs .write_str
+hidden ui/plugin_hooks/userpfp.rs .write_str
+hidden ui/plugin_hooks/usrbg.rs .write_str
+drawn ui/plugin_hooks/keyword_notify.rs const TAB_LABEL
+drawn ui/plugin_hooks/permissions_viewer.rs const HIDDEN_SPECS
+drawn ui/plugin_hooks/relationship_notifier.rs const TITLE
+drawn ui/plugin_hooks/search_fix.rs const NOTE
+drawn ui/plugin_hooks/server_info.rs const TABS
+drawn ui/plugin_hooks/show_badges_in_chat.rs const DISCORD_BADGES
+drawn ui/plugin_hooks/silent_typing.rs const MENU_CHECKS
+drawn ui/plugin_hooks/quick_theme_switcher.rs BuiltIn.name
+drawn ui/plugin_hooks/view_icons.rs const AVATAR
+drawn ui/plugin_hooks/view_icons.rs const SERVER_AVATAR
+drawn ui/plugin_hooks/view_icons.rs const DECORATION
+drawn ui/plugin_hooks/view_icons.rs const ICON
+drawn ui/plugin_hooks/view_icons.rs const BANNER
+hidden super::super::timestamps::long
+hidden plugins/custom_timestamps.rs Self.compact_format
+hidden plugins/custom_timestamps.rs Self.tooltip_format
+hidden plugins/custom_timestamps.rs Self.same_day_format
+hidden plugins/custom_timestamps.rs Self.last_day_format
+hidden plugins/custom_timestamps.rs Self.last_week_format
+hidden plugins/custom_timestamps.rs Self.same_else_format
+hidden plugins/custom_timestamps.rs long
+hidden plugins/custom_timestamps.rs let am_upper
+drawn ui/plugin_hooks/plugin_commands.rs Command.description
+drawn ui/plugin_hooks/more_commands.rs command

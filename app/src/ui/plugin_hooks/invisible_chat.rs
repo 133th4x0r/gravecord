@@ -104,7 +104,7 @@ impl Root {
         Some(
             self.with_tip(
                 "invisible-chat-tip",
-                Tip::text("Encrypt Message", Side::Top),
+                Tip::text(dc_intl::tr("Encrypt Message"), Side::Top),
                 btn,
                 cx,
             )
@@ -125,8 +125,8 @@ impl Root {
                     e
                 })
             };
-        let secret = mk_editor("Secret message...", "", cx);
-        let cover = mk_editor("Cover message (2 or more words)", "", cx);
+        let secret = mk_editor(dc_intl::tr("Secret message..."), "", cx);
+        let cover = mk_editor(dc_intl::tr("Cover message (2 or more words)"), "", cx);
         let password = mk_editor(dc_intl::tr("Password"), "password", cx);
         let s1 = cx.subscribe(&secret, |_, _, ev: &EditorEvent, cx| {
             if matches!(ev, EditorEvent::Edited) {
@@ -213,7 +213,7 @@ impl Root {
                 st.dec = None;
                 st.revealed.insert(id, secret);
             } else {
-                dlg.error = Some("Wrong password or corrupted hidden payload.");
+                dlg.error = Some(dc_intl::tr("Wrong password or corrupted hidden payload."));
             }
         });
         cx.notify();
@@ -233,7 +233,7 @@ impl Root {
             self.with_tip(
                 format!("ic-lock-{msg_id}"),
                 Tip::body(
-                    Body::Text("This message has a hidden message! (InvisibleChat)".into()),
+                    Body::Text(dc_intl::tr("This message has a hidden message! (InvisibleChat)").into()),
                     Side::Top,
                 ),
                 div()
@@ -285,7 +285,7 @@ impl Root {
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child("Decrypted Message"),
+                                .child(dc_intl::tr("Decrypted Message")),
                         )
                         .child(
                             div()
@@ -352,8 +352,8 @@ impl Root {
                 };
                 let card = plugin_modal::shell("ic-encrypt-modal", 400.)
                     .child(plugin_modal::header(
-                        "Encrypt Message",
-                        Some("Hide a secret payload inside zero-width Unicode markers".into()),
+                        dc_intl::tr("Encrypt Message"),
+                        Some(dc_intl::tr("Hide a secret payload inside zero-width Unicode markers").into()),
                         cx.listener(|_, _, _, cx| {
                             close_modals();
                             cx.notify();
@@ -366,8 +366,8 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .child(field_box("Secret", secret))
-                            .child(field_box("Cover (2 or more words)", cover))
+                            .child(field_box(dc_intl::tr("Secret"), secret))
+                            .child(field_box(dc_intl::tr("Cover (2 or more words)"), cover))
                             .child(field_box(dc_intl::tr("Password"), password))
                             .child(
                                 div()
@@ -397,7 +397,7 @@ impl Root {
                                         div()
                                             .text_size(px(13.))
                                             .text_color(color("--text-default"))
-                                            .child("Don't use a Cover"),
+                                            .child(dc_intl::tr("Don't use a Cover")),
                                     ),
                             ),
                     )
@@ -412,7 +412,7 @@ impl Root {
                         ),
                         plugin_modal::primary_button(
                             "ic-enc-insert",
-                            "Insert",
+                            dc_intl::tr("Insert"),
                             cx.listener(move |this, _, _, cx| {
                                 if !can_send {
                                     return;
@@ -448,7 +448,7 @@ impl Root {
                 let card = plugin_modal::shell("ic-decrypt-modal", 360.)
                     .child(plugin_modal::header(
                         dc_intl::tr("Decrypt Message"),
-                        Some("Enter the password used to hide this secret".into()),
+                        Some(dc_intl::tr("Enter the password used to hide this secret").into()),
                         cx.listener(|_, _, _, cx| {
                             close_modals();
                             cx.notify();
@@ -491,7 +491,7 @@ impl Root {
                         ),
                         plugin_modal::primary_button(
                             "ic-dec-ok",
-                            "Decrypt",
+                            dc_intl::tr("Decrypt"),
                             cx.listener(|this, _, _, cx| {
                                 this.submit_invisible_decrypt(cx);
                             }),

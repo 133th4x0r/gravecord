@@ -107,11 +107,11 @@ pub(in crate::ui) fn format_time_ago(elapsed: Duration) -> String {
     let hours = minutes / 60;
     let days = hours / 24;
     if days > 0 {
-        format!("{days} day{} ago", if days > 1 { "s" } else { "" })
+        dc_intl::msg!("plugin.message-fetch-timer.days", count = days)
     } else if hours > 0 {
-        format!("{hours} hour{} ago", if hours > 1 { "s" } else { "" })
+        dc_intl::msg!("plugin.message-fetch-timer.hours", count = hours)
     } else if minutes > 0 {
-        format!("{minutes} minute{} ago", if minutes > 1 { "s" } else { "" })
+        dc_intl::msg!("plugin.message-fetch-timer.minutes", count = minutes)
     } else {
         dc_intl::tr("just now").to_owned()
     }
@@ -134,10 +134,7 @@ pub(in crate::ui) fn indicator_for(channel: Id) -> Option<(String, String, Hsla)
     } else {
         dc_intl::format("pyvjRp", &[("seconds", dc_intl::Arg::Num(secs as f64))])
     };
-    let tooltip = format!(
-        "Messages loaded in {ms}ms ({})",
-        format_time_ago(entry.recorded_at.elapsed())
-    );
+    let tooltip = dc_intl::msg!("plugin.message-fetch-timer.messages-loaded-in-ms", ms = ms, elapsed = format_time_ago(entry.recorded_at.elapsed()));
     Some((display, tooltip, cfg.icon_color))
 }
 

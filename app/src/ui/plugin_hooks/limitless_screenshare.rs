@@ -515,9 +515,9 @@ impl Root {
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
                         .child(if resolution {
-                            "Resolution presets"
+                            dc_intl::tr("Resolution presets")
                         } else {
-                            "Frame rate presets"
+                            dc_intl::tr("Frame rate presets")
                         }),
                 )
                 .child(chips.child(adder))

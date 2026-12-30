@@ -83,7 +83,7 @@ impl Root {
         Some(
             self.with_tip(
                 "send-timestamps",
-                Tip::text("Insert Timestamp", Side::Top),
+                Tip::text(dc_intl::tr("Insert Timestamp"), Side::Top),
                 button,
                 cx,
             )
@@ -95,7 +95,7 @@ impl Root {
         let input = cx.new(|cx| {
             let mut editor = Editor::new(super::super::editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder("YYYY-MM-DD HH:MM".to_owned());
+            editor.set_placeholder(dc_intl::tr("YYYY-MM-DD HH:MM").to_owned());
             editor
         });
         PICKER.with(|picker| *picker.borrow_mut() = Some(Picker { input, format: 'f' }));
@@ -191,7 +191,7 @@ impl Root {
                     .text_size(px(16.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Raw Markdown:")
+                    .child(dc_intl::tr("Raw Markdown:"))
                     .child(
                         div()
                             .px(px(4.))
@@ -208,7 +208,7 @@ impl Root {
         Some(modal::render(
             Spec {
                 id: "send-timestamps-picker",
-                title: "Timestamp Picker".into(),
+                title: dc_intl::tr("Timestamp Picker").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
@@ -223,7 +223,7 @@ impl Root {
                     ),
                     button(
                         "send-timestamps-insert",
-                        "Insert",
+                        dc_intl::tr("Insert"),
                         Tone::Primary,
                         move |this, _, cx| {
                             let text = format!("{insert} ");

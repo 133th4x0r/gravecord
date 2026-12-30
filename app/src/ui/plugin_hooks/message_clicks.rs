@@ -752,13 +752,13 @@ impl Root {
             }
             ClickAction::CopyLink => self.copy_with_toast(link(), dc_intl::tr("Link copied!"), cx),
             ClickAction::CopyId => {
-                self.copy_with_toast(message.to_string(), "Message ID copied!", cx)
+                self.copy_with_toast(message.to_string(), dc_intl::tr("Message ID copied!"), cx)
             }
             ClickAction::CopyContent => {
-                self.copy_with_toast(found.content.clone(), "Message content copied!", cx)
+                self.copy_with_toast(found.content.clone(), dc_intl::tr("Message content copied!"), cx)
             }
             ClickAction::CopyUserId => {
-                self.copy_with_toast(found.author.id.to_string(), "User ID copied!", cx)
+                self.copy_with_toast(found.author.id.to_string(), dc_intl::tr("User ID copied!"), cx)
             }
             ClickAction::Edit => {
                 let editing = self
@@ -780,7 +780,7 @@ impl Root {
             }
             ClickAction::Quote => {
                 if !can_reply {
-                    self.put_app_toast("Cannot quote this message type".to_owned(), false, cx);
+                    self.put_app_toast(dc_intl::tr("Cannot quote this message type").to_owned(), false, cx);
                     return;
                 }
                 let mut content = found.content.clone();
@@ -803,7 +803,7 @@ impl Root {
             }
             ClickAction::Pin => {
                 if !self.can_here(channel, dc_state::permissions::MANAGE_MESSAGES) {
-                    self.put_app_toast("Cannot pin: Missing permissions".to_owned(), false, cx);
+                    self.put_app_toast(dc_intl::tr("Cannot pin: Missing permissions").to_owned(), false, cx);
                     return;
                 }
                 self.run_unconfirmed(Action::Pin, message, cx);
@@ -838,7 +838,7 @@ impl Root {
                 dc_state::permissions::ADD_REACTIONS | dc_state::permissions::READ_MESSAGE_HISTORY,
             );
         if !allowed {
-            self.put_app_toast("Cannot react: Missing permissions".to_owned(), false, cx);
+            self.put_app_toast(dc_intl::tr("Cannot react: Missing permissions").to_owned(), false, cx);
             return;
         }
         let (channel, message) = (found.channel_id, found.id);

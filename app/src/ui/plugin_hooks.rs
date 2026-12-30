@@ -1442,7 +1442,7 @@ impl super::Root {
                 gpui::div()
                     .text_size(gpui::px(14.))
                     .text_color(gpui::white())
-                    .child(search_fix::NOTE)
+                    .child(dc_intl::tr(search_fix::NOTE))
                     .into_any_element(),
             ),
             "ClipsEnhancements" => Some(

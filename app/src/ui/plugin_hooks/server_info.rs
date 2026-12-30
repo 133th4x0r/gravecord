@@ -568,12 +568,12 @@ impl Root {
         let fields: Vec<(&str, AnyElement)> = vec![
             (dc_intl::tr("Server Owner"), owner),
             (
-                "Created At",
+                dc_intl::tr("Created At"),
                 stamp(snowflake_seconds(guild.id)).into_any_element(),
             ),
-            ("Joined At", joined.into_any_element()),
+            (dc_intl::tr("Joined At"), joined.into_any_element()),
             (
-                "Vanity Link",
+                dc_intl::tr("Vanity Link"),
                 guild
                     .vanity_url_code
                     .as_ref()
@@ -581,7 +581,7 @@ impl Root {
                     .into_any_element(),
             ),
             (
-                "Preferred Locale",
+                dc_intl::tr("Preferred Locale"),
                 guild
                     .preferred_locale
                     .clone()

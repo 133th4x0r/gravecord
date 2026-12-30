@@ -72,8 +72,8 @@ pub(in crate::ui) fn group_label(stores: &Stores, channel: &PrivateChannel) -> S
 pub(in crate::ui) fn count_label(count: usize) -> String {
     match count {
         0 => dc_intl::tr("No Mutual Groups").to_owned(),
-        1 => "1 Mutual Group".to_owned(),
-        _ => format!("{count} Mutual Groups"),
+        1 => dc_intl::tr("1 Mutual Group").to_owned(),
+        _ => dc_intl::msg!("plugin.mutual-group-dms.mutual-groups", count = count),
     }
 }
 

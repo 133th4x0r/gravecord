@@ -833,7 +833,7 @@ impl Root {
         if !self.message_logger_channel_has_history(channel) {
             return items;
         }
-        let mut row = Row::new(Act::PluginClearMessageLog, "Clear Message Log");
+        let mut row = Row::new(Act::PluginClearMessageLog, dc_intl::tr("Clear Message Log"));
         row.danger = true;
         let row = Entry::Row(row);
         match items
@@ -1222,7 +1222,7 @@ impl Root {
                 self.with_tip(
                     "ml-tab-unlogged-tip",
                     super::super::tooltip::Tip::text(
-                        "This edit state was not logged so it can't be displayed.",
+                        dc_intl::tr("This edit state was not logged so it can't be displayed."),
                         super::super::tooltip::Side::Top,
                     ),
                     item,
@@ -1263,7 +1263,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(gpui::FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Show Diff"),
+                    .child(dc_intl::tr("Show Diff")),
             )
             .child(super::super::create_channel::switch(show))
             .on_click(cx.listener(|_, _, _, cx| {
@@ -1291,7 +1291,7 @@ impl Root {
             .into_any_element();
         let spec = modal::Spec {
             id: "ml-history-dialog",
-            title: "Message Edit History".into(),
+            title: dc_intl::tr("Message Edit History").into(),
             subtitle: None,
             body: Some(body),
             buttons: Vec::new(),

@@ -83,7 +83,7 @@ impl Root {
         let json = formatted(message_value(message, guild_id));
         OPEN.with(|cell| {
             *cell.borrow_mut() = Some(OpenRawModal {
-                title: format!("Message {} Raw JSON", message.id),
+                title: dc_intl::msg!("plugin.view-raw.message-raw-json", id = message.id),
                 json,
                 content: (!message.content.is_empty()).then(|| message.content.clone()),
             });
@@ -105,7 +105,7 @@ impl Root {
         let json = formatted(channel_value(channel, guild_id));
         OPEN.with(|cell| {
             *cell.borrow_mut() = Some(OpenRawModal {
-                title: format!("Channel #{} Raw JSON", channel.name),
+                title: dc_intl::msg!("plugin.view-raw.channel-raw-json", name = channel.name),
                 json,
                 content: None,
             });
@@ -126,7 +126,7 @@ impl Root {
         let json = formatted(dm_channel_value(channel));
         OPEN.with(|cell| {
             *cell.borrow_mut() = Some(OpenRawModal {
-                title: format!("DM {} Raw JSON", channel.id),
+                title: dc_intl::msg!("plugin.view-raw.dm-raw-json", id = channel.id),
                 json,
                 content: None,
             });
@@ -143,7 +143,7 @@ impl Root {
         let json = formatted(guild_value(guild));
         OPEN.with(|cell| {
             *cell.borrow_mut() = Some(OpenRawModal {
-                title: format!("Server {} Raw JSON", guild.name),
+                title: dc_intl::msg!("plugin.view-raw.server-raw-json", name = guild.name),
                 json,
                 content: None,
             });
@@ -168,7 +168,7 @@ impl Root {
             formatted(message_value(message, guild_id))
         };
         cx.write_to_clipboard(ClipboardItem::new_string(copied));
-        self.put_app_toast("Copied raw content to clipboard.".to_owned(), true, cx);
+        self.put_app_toast(dc_intl::tr("Copied raw content to clipboard.").to_owned(), true, cx);
     }
 
     pub(in crate::ui) fn with_view_raw_row(
@@ -203,11 +203,11 @@ impl Root {
         let json_for_copy = open.json.clone();
         let mut buttons = vec![modal::button(
             "view-raw-copy-json",
-            "Copy JSON",
+            dc_intl::tr("Copy JSON"),
             Tone::Secondary,
             move |this, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(json_for_copy.clone()));
-                this.put_app_toast("Copied raw JSON.".to_owned(), true, cx);
+                this.put_app_toast(dc_intl::tr("Copied raw JSON.").to_owned(), true, cx);
             },
         )];
         if let Some(content) = open.content.clone() {
@@ -217,7 +217,7 @@ impl Root {
                 Tone::Secondary,
                 move |this, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
-                    this.put_app_toast("Copied raw content.".to_owned(), true, cx);
+                    this.put_app_toast(dc_intl::tr("Copied raw content.").to_owned(), true, cx);
                 },
             ));
         }

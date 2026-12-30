@@ -140,7 +140,7 @@ fn prepare(bytes: Vec<u8>) -> Result<Prepared, &'static str> {
     }
     let clip = dc_voice::voice_player::Clip::from_file(bytes)?;
     if clip.is_empty() {
-        return Err("The sound file holds no audio");
+        return Err(dc_intl::tr("The sound file holds no audio"));
     }
     let mut writer = dc_voice::ogg_opus::Writer::new()?;
     writer.push(clip.samples());
@@ -194,7 +194,7 @@ impl Root {
             return None;
         }
         Some(if self.record_voice_offered() {
-            "Send Audio File as Voice Message"
+            dc_intl::tr("Send Audio File as Voice Message")
         } else {
             dc_intl::tr("Send Voice Message")
         })
@@ -252,7 +252,7 @@ impl Root {
                         cx,
                     ),
                     Err(_) => {
-                        self.put_app_toast("Failed to finish recording".to_owned(), false, cx)
+                        self.put_app_toast(dc_intl::tr("Failed to finish recording").to_owned(), false, cx)
                     }
                 }
             }
@@ -344,7 +344,7 @@ impl Root {
                         Some(prepared.clip),
                     ),
                     Err(_) => (
-                        Meta::Failed("Unable to decode audio data".to_owned()),
+                        Meta::Failed(dc_intl::tr("Unable to decode audio data").to_owned()),
                         None,
                         None,
                     ),
@@ -447,7 +447,7 @@ impl Root {
         });
         self.voice_messages_close(cx);
         self.put_app_toast(
-            "Now sending voice message... Please be patient".to_owned(),
+            dc_intl::tr("Now sending voice message... Please be patient").to_owned(),
             false,
             cx,
         );
@@ -507,9 +507,9 @@ impl Root {
             .child(div().flex_1().min_w(px(0.)).flex().child(button(
                 "voice-messages-record",
                 if recording {
-                    "Stop recording"
+                    dc_intl::tr("Stop recording")
                 } else {
-                    "Start recording"
+                    dc_intl::tr("Start recording")
                 },
                 cx,
             )))
@@ -527,7 +527,7 @@ impl Root {
         let preview: AnyElement = match (&meta, has_blob && !recording) {
             (Meta::Failed(message), _) => div()
                 .text_color(color("--text-feedback-critical"))
-                .child(format!("Failed to parse selected audio file: {message}"))
+                .child(dc_intl::msg!("plugin.voice-messages.failed-to-parse-selected-audio-file", message = message))
                 .into_any_element(),
             (Meta::Ready { waveform, duration }, true) => {
                 let message = dc_state::Message::from_value(&json!({
@@ -591,7 +591,7 @@ impl Root {
                             .text_center()
                             .opacity(0.5)
                             .font_weight(FontWeight(600.))
-                            .child(if recording { "RECORDING" } else { "----" }),
+                            .child(if recording { dc_intl::tr("RECORDING") } else { "----" }),
                     )
                     .into_any_element()
             }
@@ -608,10 +608,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(format!(
-                    "Voice Messages have to be OggOpus to be playable on iOS. This file is {mime} so it will not be \
-                     playable on iOS."
-                ))
+                .child(dc_intl::msg!("plugin.voice-messages.voice-messages-have-to-be-oggopus", mime = mime))
                 .child(
                     "To fix it, first convert it to OggOpus, for example using the convertio web converter \
                      (https://convertio.co/mp3-opus/)",

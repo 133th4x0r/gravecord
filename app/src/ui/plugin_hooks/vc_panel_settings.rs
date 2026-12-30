@@ -279,7 +279,7 @@ impl Root {
                 let current_label = current_id
                     .filter(|id| devices.contains(id))
                     .or_else(|| devices.first().cloned())
-                    .unwrap_or_else(|| "Default Output".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Default Output").to_owned());
                 let list = devices.into_iter().map(|d| (d.clone(), d)).collect();
                 items.push(
                     self.vc_panel_device_selector(
@@ -300,7 +300,7 @@ impl Root {
                 let current_label = current_id
                     .filter(|id| devices.contains(id))
                     .or_else(|| devices.first().cloned())
-                    .unwrap_or_else(|| "Default Input".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Default Input").to_owned());
                 let list = devices.into_iter().map(|d| (d.clone(), d)).collect();
                 items.push(self.vc_panel_device_selector(
                     "vc-panel-input-dev",

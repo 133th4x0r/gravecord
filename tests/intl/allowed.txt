@@ -330,3 +330,61 @@ ui/plugin_hooks/file_upload.rs	MB
 ui/plugin_hooks/file_upload.rs	GB
 ui/plugin_hooks/file_upload.rs	Bucket
 ui/plugin_hooks/gif_maker.rs	Downloads
+plugins/export_messages.rs	{display} (@{}, ID: {user_id})
+plugins/export_messages.rs	@{} (ID: {user_id})
+ui/plugin_hooks/hop_on.rs	hop on (?:fortnite|fn)
+ui/plugin_hooks/invisible_chat.rs	password, Password
+ui/plugin_hooks/keyboard_navigation.rs	gravecord {} ({})
+ui/plugin_hooks/keyword_notify.rs	ID
+ui/plugin_hooks/message_tags.rs	Hello {{user}}! I am feeling {{mood = great}}.
+ui/plugin_hooks/message_tags.rs	Clyde
+ui/plugin_hooks/more_commands.rs	mOcK PeOpLe
+ui/plugin_hooks/more_commands.rs	it's freaky.
+ui/plugin_hooks/more_commands.rs	NFC
+ui/plugin_hooks/more_commands.rs	NFD
+ui/plugin_hooks/more_commands.rs	NFKC
+ui/plugin_hooks/more_commands.rs	NFKD
+ui/plugin_hooks/more_commands.rs	yoooo freaky
+ui/plugin_hooks/more_commands.rs	rawr x3
+ui/plugin_hooks/more_commands.rs	XD
+ui/plugin_hooks/more_commands.rs	RangeError: Invalid count value: {}
+ui/plugin_hooks/more_commands.rs	RangeError: Invalid string length
+ui/plugin_hooks/more_commands.rs	MacOS
+ui/plugin_hooks/more_commands.rs	N/A
+ui/plugin_hooks/more_commands.rs	> **Platform**: {platform}
+ui/plugin_hooks/more_commands.rs	> **Device Type**: Desktop
+ui/plugin_hooks/more_commands.rs	> **Browser**: {}
+ui/plugin_hooks/more_commands.rs	> **CPU Cores**: {cores}
+ui/plugin_hooks/more_commands.rs	> **Memory**: {memory}
+ui/plugin_hooks/more_commands.rs	> **Screen**: {width}x{height} (24bit)
+ui/plugin_hooks/more_commands.rs	> **Languages**: {languages}
+ui/plugin_hooks/more_commands.rs	> **Network**: 4g (Online)
+ui/plugin_hooks/more_commands.rs	Clyde
+ui/plugin_hooks/more_commands.rs	Pong!
+ui/plugin_hooks/more_commands.rs	TypeError: Cannot read properties of undefined (reading '0')
+ui/plugin_hooks/more_commands.rs	TypeError: Cannot destructure property 'children' of '(intermediate value).data' as it is undefined.
+ui/plugin_hooks/more_user_tags.rs	BOT
+ui/plugin_hooks/music_rich_presence.rs	some music
+ui/plugin_hooks/petpet.rs	Clyde
+ui/plugin_hooks/platform_indicators.rs	VR
+ui/plugin_hooks/plugin_commands.rs	create friend invite
+ui/plugin_hooks/plugin_commands.rs	view friend invites
+ui/plugin_hooks/plugin_commands.rs	revoke friend invites
+ui/plugin_hooks/plugin_commands.rs	Clyde
+ui/plugin_hooks/questify.rs	Expiring ASC
+ui/plugin_hooks/questify.rs	Claimed DESC
+ui/plugin_hooks/questify.rs	Recent DESC
+ui/plugin_hooks/questify.rs	Expiring DESC
+ui/plugin_hooks/quoter.rs	Downloads
+ui/plugin_hooks/reply_timestamp.rs	LT
+ui/plugin_hooks/rich_presence.rs	Jellyfin
+ui/plugin_hooks/rich_presence.rs	Plex
+ui/plugin_hooks/rich_presence.rs	Navidrome
+ui/plugin_hooks/rich_presence.rs	Gensokyo
+ui/plugin_hooks/signature.rs	a chronic discord user
+ui/plugin_hooks/silent_typing.rs	Clyde
+ui/plugin_hooks/song_link.rs	US
+ui/plugin_hooks/streaks.rs	Streaks
+ui/plugin_hooks/timezones.rs	{} ({} UTC{}{:02}:{:02})
+ui/plugin_hooks/voice_messages.rs	AAAAAAAAAAAA
+ui/plugin_hooks/voice_messages.rs	audio/ogg; codecs=opus

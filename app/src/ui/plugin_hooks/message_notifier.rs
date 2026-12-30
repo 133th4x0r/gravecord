@@ -94,7 +94,7 @@ impl Root {
         self.plugin_notify(
             Notification {
                 title: dc_intl::msg!("7FJeVi", username = nick),
-                body: format!("Click to jump to {location}"),
+                body: dc_intl::msg!("plugin.message-notifier.click-to-jump-to", location = location),
                 icon,
                 action: Action::JumpTo(
                     channel_id,

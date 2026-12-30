@@ -212,7 +212,7 @@ impl Root {
             return;
         }
         let res = std::fs::read(&path)
-            .map_err(|e| format!("Could not read file: {e}"))
+            .map_err(|e| dc_intl::msg!("plugin.remix-revived.could-not-read-file", e = e))
             .and_then(|bytes| RemixCanvas::from_image_bytes(&bytes));
         REMIX.with(|r| {
             let mut st = r.borrow_mut();
@@ -245,7 +245,7 @@ impl Root {
         {
             RemixCanvas::from_image_bytes(&bytes)
         } else {
-            Err("Failed to load image for Remix".to_owned())
+            Err(dc_intl::tr("Failed to load image for Remix").to_owned())
         };
         REMIX.with(|r| {
             let mut st = r.borrow_mut();
@@ -531,7 +531,7 @@ impl Root {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    action_chip("remix-tool-brush", "Brush", tool == RemixTool::Brush, false)
+                    action_chip("remix-tool-brush", dc_intl::tr("Brush"), tool == RemixTool::Brush, false)
                         .on_click(cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -542,7 +542,7 @@ impl Root {
                         })),
                 )
                 .child(
-                    action_chip("remix-tool-erase", "Erase", tool == RemixTool::Erase, false)
+                    action_chip("remix-tool-erase", dc_intl::tr("Erase"), tool == RemixTool::Erase, false)
                         .on_click(cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -553,7 +553,7 @@ impl Root {
                         })),
                 )
                 .child(
-                    action_chip("remix-tool-shape", "Shape", tool == RemixTool::Shape, false)
+                    action_chip("remix-tool-shape", dc_intl::tr("Shape"), tool == RemixTool::Shape, false)
                         .on_click(cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -639,7 +639,7 @@ impl Root {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(color("--text-muted"))
-                                    .child(format!("Size: {:.0}px", size)),
+                                    .child(dc_intl::msg!("plugin.remix-revived.size-px", format = format!("{:.0}", size))),
                             )
                             .child(
                                 action_chip("remix-sz-dn", "-", false, size <= 1.0).on_click(
@@ -695,7 +695,7 @@ impl Root {
                 .child(
                     action_chip(
                         "remix-fill-tog",
-                        if fill { "Fill: On" } else { "Fill: Off" },
+                        if fill { dc_intl::tr("Fill: On") } else { dc_intl::tr("Fill: Off") },
                         fill,
                         false,
                     )
@@ -710,7 +710,7 @@ impl Root {
             })
             .when(tool == RemixTool::Crop, |d| {
                 d.child(
-                    action_chip("remix-crop-reset", "Reset Bounds", false, false).on_click(
+                    action_chip("remix-crop-reset", dc_intl::tr("Reset Bounds"), false, false).on_click(
                         cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -745,7 +745,7 @@ impl Root {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(color("--text-muted"))
-                .child("Loading image...")
+                .child(dc_intl::tr("Loading image..."))
                 .into_any_element()
         } else if let (Some(im), Some((cw, ch))) = (preview, canvas_dims) {
             let (dw, dh) = fitted_display(cw, ch);
@@ -800,14 +800,14 @@ impl Root {
                     )
                 })
                 .child(
-                    action_chip("remix-pick-file", "Choose an image", true, false).on_click(
+                    action_chip("remix-pick-file", dc_intl::tr("Choose an image"), true, false).on_click(
                         cx.listener(|_, _, _, cx| {
                             let rx = open_paths(
                                 PathPromptOptions {
                                     files: true,
                                     directories: false,
                                     multiple: false,
-                                    prompt: Some("Choose an image to Remix".into()),
+                                    prompt: Some(dc_intl::tr("Choose an image to Remix").into()),
                                 },
                                 IMAGE_FILTERS,
                                 cx,
@@ -902,7 +902,7 @@ impl Root {
                             this.attach_files(vec![path], cx);
                             REMIX.with(|r| r.borrow_mut().open = false);
                         } else {
-                            this.put_app_toast("Failed to export Remix PNG".to_owned(), false, cx);
+                            this.put_app_toast(dc_intl::tr("Failed to export Remix PNG").to_owned(), false, cx);
                         }
                         cx.notify();
                     }))

@@ -486,7 +486,7 @@ impl Root {
             Kind::Role => Some(
                 item.id
                     .and_then(|id| guild.roles.get(&id).cloned())
-                    .unwrap_or_else(|| "Unknown Role".to_owned()),
+                    .unwrap_or_else(|| dc_intl::tr("Unknown Role").to_owned()),
             ),
             // `getUniqueUsername`: the name, with its tag where it still has one.
             Kind::Member => Some(
@@ -535,7 +535,7 @@ impl Root {
                 .text_size(px(20.))
                 .line_height(px(24.))
                 .text_color(color("--text-default"))
-                .child("No permissions to display!")
+                .child(dc_intl::tr("No permissions to display!"))
                 .into_any_element(),
             Some(chosen) => {
                 let tall = (f32::from(window.viewport_size().height) * 0.8).min(760.);
@@ -772,7 +772,7 @@ impl Root {
         };
         let spec = modal::Spec {
             id: "permissions-viewer-dialog",
-            title: SharedString::from(format!("{header} Permissions")),
+            title: SharedString::from(dc_intl::msg!("plugin.permissions-viewer.permissions", header = header)),
             subtitle: None,
             body: Some(body),
             buttons: Vec::new(),
@@ -1121,9 +1121,9 @@ impl Root {
                                             super::super::tooltip::Tip::body(
                                                 super::super::tooltip::Body::Text(
                                                     if lowest {
-                                                        "Sorting by Lowest Role"
+                                                        dc_intl::tr("Sorting by Lowest Role")
                                                     } else {
-                                                        "Sorting by Highest Role"
+                                                        dc_intl::tr("Sorting by Highest Role")
                                                     }
                                                     .into(),
                                                 ),
@@ -1136,7 +1136,7 @@ impl Root {
                                     .child(self.with_tip(
                                         "permissions-viewer-details-tip",
                                         super::super::tooltip::Tip::text(
-                                            "Role Details",
+                                            dc_intl::tr("Role Details"),
                                             super::super::tooltip::Side::Top,
                                         ),
                                         details,

@@ -167,7 +167,7 @@ impl Root {
         let watermark = cx.new(|cx| {
             let mut editor = Editor::new(super::super::editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder("Watermark text (max 32 characters)".to_owned());
+            editor.set_placeholder(dc_intl::tr("Watermark text (max 32 characters)").to_owned());
             editor.set_text(
                 &text
                     .chars()
@@ -502,7 +502,7 @@ impl Root {
             .child(switch_row(
                 "quoter-gif",
                 dc_intl::tr("Save as GIF"),
-                Some("Saves/Sends the image as a GIF instead of a PNG"),
+                Some(dc_intl::tr("Saves/Sends the image as a GIF instead of a PNG")),
                 gif,
                 true,
                 cx,
@@ -539,7 +539,7 @@ impl Root {
             .into_any_element();
         let spec = modal::Spec {
             id: "quoter-dialog",
-            title: SharedString::from("Catch Them In 4K."),
+            title: SharedString::from(dc_intl::tr("Catch Them In 4K.")),
             subtitle: None,
             body: Some(body),
             buttons: vec![

@@ -216,7 +216,7 @@ impl Root {
                         .map(|t| t.name.as_str())
                 })
                 .unwrap_or("channel");
-            format!("{author_name} in #{} ({})", ch_name, guild.name)
+            dc_intl::msg!("plugin.ping-notifications.in", author_name = author_name, ch_name = ch_name, name = guild.name)
         } else {
             format!("{author_name} ({kind_label})")
         };
