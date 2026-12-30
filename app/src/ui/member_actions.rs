@@ -179,6 +179,44 @@ pub(super) fn time_left_label(seconds: i64) -> String {
     }
 }
 
+/// A timeout's length in words (`getFriendlyDurationString` of module 200700).
+fn timeout_label(seconds: i64) -> String {
+    let (key, name, count) = match seconds {
+        60 => ("4zv/jq", "secs", 60.),
+        300 => ("opVZ9q", "mins", 5.),
+        600 => ("opVZ9q", "mins", 10.),
+        3600 => ("xCjYxK", "hours", 1.),
+        86400 => ("k2UNz+", "days", 1.),
+        _ => ("EmoBD2", "weeks", 1.),
+    };
+    dc_intl::format(key, &[(name, dc_intl::Arg::Num(count))])
+}
+
+/// A part of the segmented duration control: contiguous 32px buttons, the picked one filled brand. The parts give way
+/// with an ellipsis when the row is too long for the dialog (`item_Wzc60b`: `overflow: hidden`).
+fn duration_segment(index: usize, last: usize, on: bool, text: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(gpui::SharedString::from(format!("timeout-duration-{index}")))
+        .debug_selector(move || format!("timeout-duration-{index}"))
+        .h(px(32.))
+        .min_w_0()
+        .pl(px(if index == 0 { 15. } else { 14. }))
+        .pr(px(if index == 0 { 16. } else { 15. }))
+        .border_1()
+        .border_color(color("--border-subtle"))
+        .when(index == 0, |d| d.rounded_tl(px(8.)).rounded_bl(px(8.)))
+        .when(index == last, |d| d.rounded_tr(px(8.)).rounded_br(px(8.)))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(14.))
+        .line_height(px(18.))
+        .font_weight(FontWeight(600.))
+        .when(on, |d| d.bg(color("--brand-500")))
+        .text_color(color(if on { "--white" } else { "--text-default" }))
+        .child(div().min_w_0().truncate().child(text))
+}
+
 /// The nickname field's length (module 752118 `maxLength: 32`).
 const NICK_LIMIT: usize = 32;
 
@@ -746,40 +784,19 @@ impl Root {
                 cx.notify();
             }))
             .child(dialog.input.clone());
-        // The segmented duration control: contiguous 32px buttons, the picked one filled brand.
         let segments = |labels: Vec<String>, selected: Option<usize>| {
             let last = labels.len() - 1;
             div()
                 .flex()
                 .children(labels.into_iter().enumerate().map(|(index, text)| {
-                    let on = selected == Some(index);
-                    div()
-                        .id(gpui::SharedString::from(format!(
-                            "timeout-duration-{index}"
-                        )))
-                        .h(px(32.))
-                        .flex_none()
-                        .pl(px(if index == 0 { 15. } else { 14. }))
-                        .pr(px(if index == 0 { 16. } else { 15. }))
-                        .border_1()
-                        .border_color(color("--border-subtle"))
-                        .when(index == 0, |d| d.rounded_tl(px(8.)).rounded_bl(px(8.)))
-                        .when(index == last, |d| d.rounded_tr(px(8.)).rounded_br(px(8.)))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight(600.))
-                        .when(on, |d| d.bg(color("--brand-500")))
-                        .text_color(color(if on { "--white" } else { "--text-default" }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    duration_segment(index, last, selected == Some(index), text).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             if let Some(dialog) = this.member_action.as_mut() {
                                 dialog.option = Some(index);
                             }
                             cx.notify();
-                        }))
-                        .child(div().min_w_0().truncate().child(text))
+                        }),
+                    )
                 }))
         };
         let ban_cfg = (dialog.kind == Kind::Ban)
@@ -1009,26 +1026,7 @@ impl Root {
                             .gap(px(8.))
                             .child(heading(dc_intl::tr("Duration")))
                             .child(segments(
-                                TIMEOUTS
-                                    .iter()
-                                    .map(|seconds| match *seconds {
-                                        60 => dc_intl::format(
-                                            "4zv/jq",
-                                            &[("secs", dc_intl::Arg::Num(60.))],
-                                        ),
-                                        300 => dc_intl::format(
-                                            "opVZ9q",
-                                            &[("mins", dc_intl::Arg::Num(5.))],
-                                        ),
-                                        600 => dc_intl::format(
-                                            "opVZ9q",
-                                            &[("mins", dc_intl::Arg::Num(10.))],
-                                        ),
-                                        3600 => dc_intl::t("GA/d4I").to_owned(),
-                                        86400 => dc_intl::t("W0+LsV").to_owned(),
-                                        _ => dc_intl::t("Lmq+rj").to_owned(),
-                                    })
-                                    .collect(),
+                                TIMEOUTS.into_iter().map(timeout_label).collect(),
                                 dialog.option,
                             )),
                     )
@@ -1296,6 +1294,37 @@ mod tests {
         );
         assert_eq!(DELETE_HISTORY[1].0, 3600);
         assert_eq!(DELETE_HISTORY[6].0, 604800);
+        assert_eq!(
+            TIMEOUTS.map(timeout_label),
+            ["60 secs", "5 mins", "10 mins", "1 hour", "1 day", "1 week"]
+        );
+    }
+
+    /// A row too long for the dialog gives way inside it: the last duration ends at its edge.
+    #[cfg(feature = "capture")]
+    #[gpui::test]
+    fn long_durations_stay_in_the_dialog(cx: &mut gpui::TestAppContext) {
+        struct Row(f32);
+        impl gpui::Render for Row {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                div().w(px(self.0)).child(div().flex().children((0..6).map(|index| {
+                    duration_segment(index, 5, index == 0, "10 Minuten".to_owned())
+                })))
+            }
+        }
+        for (width, fits) in [(2000., true), (432., false)] {
+            let (_view, cx) = cx.add_window_view(|_, _| Row(width));
+            cx.run_until_parked();
+            let first = cx.debug_bounds("timeout-duration-0").unwrap();
+            let last = cx.debug_bounds("timeout-duration-5").unwrap();
+            assert_eq!(first.left(), px(0.));
+            assert!(last.right() <= px(width + 0.5), "{last:?}");
+            assert_eq!(last.right() < px(width - 1.), fits);
+        }
     }
 
     #[test]
