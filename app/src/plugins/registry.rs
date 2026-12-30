@@ -9301,6 +9301,21 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "OpenInMpv",
+        name: "OpenInMpv",
+        description: "Opens video attachments and embeds in mpv.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/openInMpv/index.tsx",
+        authors: &["greyxp1"],
+        default_on: false,
+        settings: &[Setting {
+            key: "openOnClick",
+            label: "Open On Click",
+            description: "Open videos in mpv when clicked. Hold Alt, Shift, Ctrl or Meta to play them inline.",
+            kind: Kind::Switch { default: false },
+        }],
+    },
+    Def {
         id: "OrbolayBridge",
         name: "OrbolayBridge",
         description: "Connects to Orbolay, an overlay app you install and start yourself, so it can show your call over games.",

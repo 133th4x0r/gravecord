@@ -2678,6 +2678,9 @@ plugin.open-in-app.itunes-about = Open Apple Music links in the iTunes app
 plugin.open-in-app.vrcx = Vrcx
 plugin.open-in-app.vrcx-about = Open VRChat links in the VRCX app
 plugin.open-in-app.telegram-about = Open Telegram links in the Telegram app
+plugin.open-in-mpv = Opens video attachments and embeds in mpv.
+plugin.open-in-mpv.open-on-click = Open On Click
+plugin.open-in-mpv.open-on-click-about = Open videos in mpv when clicked. Hold Alt, Shift, Ctrl or Meta to play them inline.
 plugin.orbolay-bridge = Connects to Orbolay, an overlay app you install and start yourself, so it can show your call over games.
 plugin.orbolay-bridge.port = Port
 plugin.orbolay-bridge.port-about = The port Orbolay listens on, on this computer.
@@ -4133,6 +4136,11 @@ plugin.edit-users.bad-color = Colors are six hex digits, such as #5865F2.
 plugin.edit-users.bad-type = Choose a PNG, JPEG, GIF or WebP image.
 plugin.edit-users.bad-size = Images must be 10 MB or smaller.
 plugin.edit-users.bad-file = This image could not be read.
+
+# OpenInMpv: its menu row, its button over a video and what it says when mpv does not start.
+plugin.open-in-mpv.open = Open in mpv
+plugin.open-in-mpv.missing = mpv was not found. It has to be installed and in PATH.
+plugin.open-in-mpv.failed = Failed to open mpv: {error}
 
 # Features a plugin of the same name brings to other clients, after "{name} is built into gravecord:".
 plugins.native-roles = profiles always show every role a member has

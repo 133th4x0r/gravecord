@@ -303,6 +303,7 @@ mod notification_title;
 mod notification_volume;
 pub(crate) use notification_volume::notification_volume_factor;
 mod open_in_app;
+pub(in crate::ui) mod open_in_mpv;
 pub(in crate::ui) mod pause_invites_forever;
 pub(in crate::ui) mod permissions_viewer;
 pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewer_popout_open};

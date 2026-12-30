@@ -255,12 +255,12 @@ authors and to everyone who contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 342 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 343 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 342 ported plugins</b></summary>
+<summary><b>The 343 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -474,6 +474,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | NoUnblockToJump | Vencord | rini | Jumps to the messages of blocked and ignored people without unblocking them. |
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
+| OpenInMpv | Equicord | greyxp1 | Opens videos in the mpv player installed on your computer. |
 | OrbolayBridge | Equicord | SpikeHD | Connects to the Orbolay overlay running on your computer: it shows who is in your call and who speaks, and its buttons mute, deafen and disconnect. |
 | OverrideForumDefaults | Vencord | Inbestigator | Applies configured default layout and sort order to forum channels without a saved override. |
 | PartyMode | Equicord | UwU | Displays combo counters and confetti/shake effects while typing in chat. |

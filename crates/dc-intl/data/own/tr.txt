@@ -2959,6 +2959,9 @@ plugin.open-in-app.itunes-about = Apple Music bağlantılarını iTunes uygulama
 plugin.open-in-app.vrcx = VRCX
 plugin.open-in-app.vrcx-about = VRChat bağlantılarını VRCX uygulamasında aç
 plugin.open-in-app.telegram-about = Telegram bağlantılarını Telegram uygulamasında aç
+plugin.open-in-mpv = Video eklerini ve gömülü videoları mpv'de açar.
+plugin.open-in-mpv.open-on-click = Tıklayınca aç
+plugin.open-in-mpv.open-on-click-about = Videolara tıklayınca onları mpv'de aç. Uygulamada oynatmak için Alt, Shift, Ctrl veya Meta tuşunu basılı tut.
 plugin.orbolay-bridge = Kendin kurup başlattığın Orbolay katman uygulamasına bağlanır, böylece araman oyunların üzerinde görünür.
 plugin.orbolay-bridge.port = Bağlantı noktası
 plugin.orbolay-bridge.port-about = Orbolay'ın bu bilgisayarda dinlediği bağlantı noktası.
@@ -4410,6 +4413,10 @@ plugin.edit-users.bad-color = Renkler altı onaltılık basamaktır, örneğin #
 plugin.edit-users.bad-type = PNG, JPEG, GIF veya WebP görseli seç.
 plugin.edit-users.bad-size = Görseller en fazla 10 MB olabilir.
 plugin.edit-users.bad-file = Bu görsel okunamadı.
+
+plugin.open-in-mpv.open = mpv'de aç
+plugin.open-in-mpv.missing = mpv bulunamadı. Yüklü ve PATH içinde olması gerekir.
+plugin.open-in-mpv.failed = mpv açılamadı: {error}
 
 plugins.native-roles = profiller bir üyenin bütün rollerini her zaman gösterir
 plugins.native-settings = ayarlar hiçbir şey yüklemeden hemen açılır

@@ -292,6 +292,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "NoUnblockToJump" => &[Utility],
         "OnePingPerDM" => &[Notifications, Customisation],
         "OpenInApp" => &[Utility],
+        "OpenInMpv" => &[Media],
         "OrbolayBridge" => &[Utility, Voice],
         "OverrideForumDefaults" => &[Servers, Organisation, Customisation],
         "PartyMode" => &[Fun],

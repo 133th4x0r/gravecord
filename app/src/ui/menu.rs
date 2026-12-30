@@ -81,6 +81,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginAddAttachments
             | Action::PluginRemixImage
             | Action::PluginFileUpload
+            | Action::PluginOpenInMpv
     ) {
         label
     } else {
@@ -279,6 +280,8 @@ pub(super) enum Action {
     PluginRemixImage,
     /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
     PluginFileUpload,
+    /// Not in the pinned client: OpenInMpv (`plugin_hooks/open_in_mpv.rs`).
+    PluginOpenInMpv,
     /// "Save File" of a voice message (module 761304 `save-voice-message-audio`): its audio file is downloaded.
     SaveVoiceFile,
     /// "Favorite Emoji" / "Unfavorite Emoji" of the emoji under the pointer (module 253925).
@@ -387,6 +390,8 @@ pub(super) struct SavedState {
     pub remix_image: bool,
     /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
     pub file_upload_media: bool,
+    /// Not in the pinned client: OpenInMpv (`plugin_hooks/open_in_mpv.rs`).
+    pub open_in_mpv: bool,
     /// A voice message with its audio file: Save File joins the picture rows' group.
     pub voice_file: bool,
     /// The pointer was on a video: "Stats for Nerds" ends the picture rows' group.
@@ -1200,6 +1205,14 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             false,
         ));
     }
+    if saved.open_in_mpv {
+        pictures.push(Item::Entry(
+            dc_intl::t("plugin.open-in-mpv.open"),
+            "plugin_play_external",
+            Action::PluginOpenInMpv,
+            false,
+        ));
+    }
     if saved.sensitive_media {
         pictures.push(Item::Entry(
             dc_intl::tr("Mark As Not Sensitive"),
@@ -1608,6 +1621,8 @@ impl Root {
                 && super::plugin_hooks::reverse_image_search(),
             remix_image: matches!(&self.menu_extra.hit, Some(Hit::Media { url, .. }) if can_save_image(url))
                 && super::plugin_hooks::remix_revived::on(),
+            open_in_mpv: super::plugin_hooks::open_in_mpv::of_hit(self.menu_extra.hit.as_ref())
+                .is_some(),
             file_upload_media: super::plugin_hooks::file_upload::on()
                 && match &self.menu_extra.hit {
                     Some(Hit::Media { .. } | Hit::Video { .. } | Hit::Sticker { .. }) => true,
@@ -1862,6 +1877,12 @@ impl Root {
                 };
                 if let Some(url) = target_url {
                     self.file_upload_start_url(url, cx);
+                }
+            }
+            Action::PluginOpenInMpv => {
+                let video = super::plugin_hooks::open_in_mpv::of_hit(self.menu_extra.hit.as_ref());
+                if let Some(url) = video {
+                    self.open_in_mpv(&url, cx);
                 }
             }
             Action::PluginReplaceGoogleSearch => {}

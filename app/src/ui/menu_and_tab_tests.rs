@@ -1,6 +1,6 @@
 //! What a click on a row does besides opening it: the mute row of a context menu mutes by itself, and the middle
 //! button opens a channel, conversation or server in a tab behind the open one, and the links and pictures of a message.
-//! The submenus of a folder's menu take their clicks, and so does the dialog of EditUsers.
+//! The submenus of a folder's menu take their clicks, and so do the dialog of EditUsers and the videos of OpenInMpv.
 
 use crate::net::{Request, RequestQueue, request_channel};
 use crate::ui::Root;
@@ -399,5 +399,57 @@ fn edit_user_changes_how_a_person_is_shown() {
         assert_eq!(shown(cx), after);
         root.update(cx, |root, cx| root.edit_user_save(cx));
         assert_eq!(shown(cx), before);
+    });
+}
+
+#[test]
+fn a_first_click_on_a_video_opens_it_in_mpv() {
+    const VIDEO: &str = "https://cdn.discordapp.com/attachments/102/9/first-click.mp4";
+    run(|root, cx| {
+        let click_opens = |cx: &mut VisualTestContext, on: bool| {
+            crate::plugins::update_on_this_thread(|state| {
+                state.master = true;
+                state.set_enabled("OpenInMpv", true);
+                state.set_value("OpenInMpv", "openOnClick", &json!(on));
+            });
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        // A test starts no program: what would have been started is noted.
+        let started = || {
+            let lines = crate::inert::lines_since(0);
+            lines.iter().filter(|line| line.contains(VIDEO)).count()
+        };
+        click_opens(cx, true);
+        root.update(cx, |root, cx| {
+            let message = json!([{
+                "id": "1010", "channel_id": SECOND.to_string(), "type": 0, "content": "a video",
+                "timestamp": "2026-01-01T00:00:00Z", "author": {"id": "3", "username": "other"},
+                "attachments": [{"id": "9", "filename": "first-click.mp4", "size": 10, "url": VIDEO,
+                    "proxy_url": VIDEO, "content_type": "video/mp4", "width": 400, "height": 300}],
+                "embeds": [], "mentions": [], "mention_roles": [],
+            }]);
+            root.select(GUILD, Some(SECOND));
+            root.stores.load_messages(SECOND, &message);
+            root.rebuild_rows();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let video = drawn(root, cx, "media-player");
+        cx.simulate_click(middle_of(video), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(started(), 1);
+        root.read_with(cx, |root, _| {
+            let (_, _, playing, ..) = root.video_entry_snapshot("attachment:9").expect("a player");
+            assert!(!playing, "it does not play here as well");
+        });
+
+        click_opens(cx, false);
+        cx.simulate_mouse_move(middle_of(video), None, Modifiers::none());
+        cx.run_until_parked();
+        let button = middle_of(drawn(root, cx, "open-in-mpv"));
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(started(), 2);
     });
 }

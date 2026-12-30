@@ -665,6 +665,8 @@ pub(super) enum Act {
     PluginRemixImage,
     /// Not in the pinned client: FileUpload (`plugin_hooks/file_upload.rs`).
     PluginFileUpload,
+    /// Not in the pinned client: OpenInMpv (`plugin_hooks/open_in_mpv.rs`).
+    PluginOpenInMpv,
     /// Open a thread or forum post in Full View (`IxVmZi`).
     OpenThreadFullView,
     /// Open a thread or forum post in Split View (`bX7EaG`).
@@ -699,7 +701,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 285] = [
+    pub(super) const ALL: [Act; 286] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -962,6 +964,7 @@ impl Act {
         Act::PluginSidebarChatPopout,
         Act::PluginRemixImage,
         Act::PluginFileUpload,
+        Act::PluginOpenInMpv,
         Act::OpenThreadFullView,
         Act::OpenThreadSplitView,
         Act::ThreadSearch,
@@ -1251,6 +1254,7 @@ impl Act {
             Act::PluginSidebarChatPopout => 251,
             Act::PluginRemixImage => 252,
             Act::PluginFileUpload => 253,
+            Act::PluginOpenInMpv => 285,
             Act::OpenThreadFullView => 254,
             Act::OpenThreadSplitView => 255,
             Act::ThreadSearch => 256,
@@ -1437,7 +1441,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginSidebarChatOpen
         | Act::PluginSidebarChatPopout
         | Act::PluginRemixImage
-        | Act::PluginFileUpload => Wired,
+        | Act::PluginFileUpload
+        | Act::PluginOpenInMpv => Wired,
         Act::InventoryAbout
         | Act::InventoryHide
         | Act::CopyApplicationId
@@ -8483,6 +8488,11 @@ impl Root {
                     self.file_upload_start_url(url, cx);
                 }
             }
+            (Act::PluginOpenInMpv, Target::Image) => {
+                if let Some((url, _)) = self.context.image_target.take() {
+                    self.open_in_mpv(&url, cx);
+                }
+            }
             (Act::PluginFileUpload, Target::AttachmentLink) => {
                 if let Some((url, _)) = self.context.attachment_link.take() {
                     self.file_upload_start_url(url, cx);
@@ -11736,11 +11746,23 @@ impl super::Root {
                 if super::plugin_hooks::file_upload::on() && self.context.image_target.is_some() {
                     if !added_sep {
                         items.push(Entry::Separator);
+                        added_sep = true;
                     }
                     items.push(Entry::Row(Row::new(
                         Act::PluginFileUpload,
                         dc_intl::tr("Re-Upload File"),
                     )));
+                }
+                if let Some((url, _)) = self.context.image_target.as_ref()
+                    && super::plugin_hooks::open_in_mpv::for_picture(url)
+                {
+                    if !added_sep {
+                        items.push(Entry::Separator);
+                    }
+                    let label = dc_intl::t("plugin.open-in-mpv.open");
+                    items.push(Entry::Row(
+                        Row::new(Act::PluginOpenInMpv, label).icon("plugin_play_external"),
+                    ));
                 }
             }
             Target::AttachmentLink => {
