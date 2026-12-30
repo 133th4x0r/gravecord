@@ -13,6 +13,17 @@ pub enum RootEvent {
     AccountRemoved(u64),
     /// The account list asked to reconnect with this account's token.
     SwitchAccount(u64),
+    /// The accounts to hear notifications from beside the open one, all of them; the ones not connected yet connect
+    /// after `delay`.
+    WatchAccounts {
+        accounts: Vec<u64>,
+        delay: std::time::Duration,
+    },
+    /// A notification of another account was clicked: the shell switches to it, and the channel opens there.
+    OpenInAccount {
+        account: u64,
+        channel: u64,
+    },
     /// The Add Account dialog opened: the shell makes its login screen (`Root::set_add_account_login`).
     AddAccount,
 }

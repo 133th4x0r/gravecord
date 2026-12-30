@@ -280,7 +280,10 @@ pub(crate) use voice_message::fetch as fetch_sound;
 #[cfg(feature = "capture")]
 pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
+pub(crate) use notifications::heard_message;
+pub(crate) use plugin_hooks::silence_users::is_silenced as silenced_author;
 mod account_switcher;
+mod other_accounts;
 mod app_widget;
 mod av_errors;
 #[cfg(feature = "capture")]
@@ -4261,6 +4264,10 @@ impl Root {
             Update::NotificationClicked(channel)
                 if self.plugin_notification_clicked(channel, cx) => {}
             Update::NotificationClicked(channel) => self.open_notification_channel(channel, cx),
+            Update::OtherAccountClicked { account, channel } => {
+                self.other_account_clicked(account, channel, cx);
+            }
+            Update::OtherAccount(account, news) => self.other_account_news(account, news, cx),
             Update::Tray(action) => self.tray_action(action, cx),
             Update::Updater => cx.notify(),
             Update::SpotifySocket { account, connected } => {
@@ -4985,6 +4992,8 @@ impl Root {
                     } else {
                         self.after_ready(cx);
                     }
+                    self.open_waiting_channel(false, cx);
+                    self.watch_accounts(true, cx);
                     // `CONNECTION_OPEN` ends every load, and the messages waiting for one go.
                     self.send_pump();
                     if start_cache::enabled() {
@@ -4999,6 +5008,7 @@ impl Root {
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
+                    self.open_waiting_channel(true, cx);
                     if self.guild.is_none() {
                         self.request_group_images();
                     }

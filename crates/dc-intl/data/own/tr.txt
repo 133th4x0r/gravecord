@@ -5962,3 +5962,7 @@ word.console = Konsol
 word.user = Kullanıcı
 word.active = Aktif
 word.stop-recording = Kaydı Durdur
+
+accounts.notifications = Tüm hesaplardan bildirimler
+accounts.notifications-about = Bu cihazdaki diğer hesaplarından da bildirim al. Her biri arka planda bağlı kalır.
+accounts.notification-for = {username} için

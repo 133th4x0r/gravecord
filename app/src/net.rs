@@ -55,6 +55,13 @@ pub enum Update {
     /// focused game.
     OverlayFocus(dc_overlay::decision::Watch),
     NotificationClicked(u64),
+    /// A notification of a signed in account that is not the open one was clicked.
+    OtherAccountClicked {
+        account: u64,
+        channel: u64,
+    },
+    /// What a signed in account that is not the open one heard (`other_accounts`).
+    OtherAccount(u64, crate::other_accounts::News),
     Tray(crate::tray::Action),
     /// The updater's state changed (`updater::state`): the title bar button follows it.
     Updater,
@@ -199,6 +206,14 @@ pub enum Update {
 }
 
 impl Update {
+    /// A click on the notification of a channel, heard by `account` when it is not the open one.
+    pub(crate) fn clicked(account: Option<u64>, channel: u64) -> Self {
+        match account {
+            Some(account) => Self::OtherAccountClicked { account, channel },
+            None => Self::NotificationClicked(channel),
+        }
+    }
+
     /// What kind of update it is, for the log.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
@@ -215,6 +230,8 @@ impl Update {
             Self::Games(..) => "games",
             Self::OverlayFocus(..) => "overlay focus",
             Self::NotificationClicked(..) => "notification clicked",
+            Self::OtherAccountClicked { .. } => "other account clicked",
+            Self::OtherAccount(..) => "other account",
             Self::Tray(..) => "tray",
             Self::Updater => "updater",
             Self::SpotifySocket { .. } => "spotify socket",
@@ -3970,7 +3987,8 @@ impl Session {
     }
 }
 
-struct Shutdown(mpsc::UnboundedSender<Command>);
+/// Closes the gateway session of these commands when it is dropped.
+pub(crate) struct Shutdown(pub(crate) mpsc::UnboundedSender<Command>);
 
 impl Drop for Shutdown {
     fn drop(&mut self) {

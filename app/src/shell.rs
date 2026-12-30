@@ -47,6 +47,10 @@ pub struct Shell {
     persist: bool,
     /// The next session replaces another account's: its main view announces the switch.
     switched: bool,
+    /// The accounts beside the open one that are listened to for notifications.
+    others: crate::other_accounts::Sessions,
+    /// Where the running session's updates go.
+    updates: Option<mpsc::UnboundedSender<Update>>,
     /// Keeps the window's size and place for the next start (`window_state.rs`).
     _bounds: Subscription,
 }
@@ -71,6 +75,8 @@ impl Shell {
             _subscriptions: Vec::new(),
             persist: !cfg!(feature = "capture"),
             switched: false,
+            others: Default::default(),
+            updates: None,
             _bounds: crate::window_state::watch(window, cx),
         };
         let shell = cx.entity().downgrade();
@@ -199,6 +205,9 @@ impl Shell {
                 "cache_key_differs"
             });
         }
+        if let Update::System(event) = &update {
+            self.others.system(*event);
+        }
         match (update, &self.screen) {
             (Update::AuthFailed, Screen::Main(root)) => {
                 debug!("the stored login is dead");
@@ -222,7 +231,9 @@ impl Shell {
             (update, Screen::Main(root)) => {
                 if matches!(
                     &update,
-                    Update::NotificationClicked(_) | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
+                    Update::NotificationClicked(_)
+                        | Update::OtherAccountClicked { .. }
+                        | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
                 ) {
                     crate::notifications::restore_window(window);
                 }
@@ -255,6 +266,7 @@ impl Shell {
             .or_else(|| crate::ui::start_cache::load(account, |_| {}));
         self.session = Some(task);
         self.token = Some(token);
+        self.updates = Some(hook_tx.clone());
         let mut cached = cached;
         let pictures = cached
             .as_mut()
@@ -298,7 +310,19 @@ impl Shell {
             cx.subscribe_in(&root, window, |this, _, event, window, cx| match event {
                 RootEvent::AccountSeen(id) => this.keep_account_token(*id),
                 RootEvent::AccountRemoved(id) => this.forget_account_token(*id),
-                RootEvent::SwitchAccount(id) => this.switch_account(*id, window, cx),
+                RootEvent::SwitchAccount(id) => {
+                    this.switch_account(*id, window, cx);
+                }
+                RootEvent::WatchAccounts { accounts, delay } => {
+                    this.watch_accounts(accounts, *delay);
+                }
+                RootEvent::OpenInAccount { account, channel } => {
+                    if this.switch_account(*account, window, cx)
+                        && let Screen::Main(root) = &this.screen
+                    {
+                        root.update(cx, |root, _| root.open_when_known(*channel));
+                    }
+                }
                 RootEvent::AddAccount => this.add_account(window, cx),
                 RootEvent::LogOut => {
                     if !crate::inert::skip("log out") {
@@ -482,9 +506,32 @@ impl Shell {
         self.signed_in(token, window, cx);
     }
 
+    /// Listens to these accounts beside the open one, and to no other. A harness run has no stored logins.
+    fn watch_accounts(&mut self, accounts: &[u64], delay: std::time::Duration) {
+        if !self.persist || crate::inert::on() {
+            info!("would listen to {} other accounts", accounts.len());
+            return;
+        }
+        let Some(updates) = &self.updates else {
+            return;
+        };
+        self.others.keep(accounts, delay, |account, delay| {
+            crate::other_accounts::Session::start(
+                &self.handle,
+                account,
+                self.store.clone(),
+                updates.clone(),
+                delay,
+            )
+        });
+    }
+
     /// The account session of the main view ends (`LOGOUT`): its call ends, its rings and every other looping sound
-    /// stop, and none of them can start again under the next session.
+    /// stop, and none of them can start again under the next session. The accounts beside it are closed too: the next
+    /// session says which it wants, once it is open.
     fn close_account_session(&mut self, cx: &mut Context<Self>) {
+        self.others.end();
+        self.updates = None;
         if let Screen::Main(root) = &self.screen {
             root.update(cx, |root, cx| root.end_account_session(cx));
         }
@@ -520,11 +567,11 @@ impl Shell {
     }
 
     /// Switch Accounts: the session of the account in use ends without retiring its token, and a session opens with
-    /// the chosen account's stored one. A harness run only reports what it would connect to.
-    fn switch_account(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// the chosen account's stored one. A harness run only reports what it would connect to. True when it switched.
+    fn switch_account(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.persist || crate::inert::skip("switch account") {
             info!("would connect with account {id}");
-            return;
+            return false;
         }
         let entry = dc_auth::credentials::account_entry(&id.to_string());
         let Ok(Some(token)) = self.store.load(&entry) else {
@@ -532,7 +579,7 @@ impl Shell {
             if let Screen::Main(root) = &self.screen {
                 root.update(cx, |root, cx| root.switch_failed(cx));
             }
-            return;
+            return false;
         };
         self.close_account_session(cx);
         if let Some(session) = self.session.take() {
@@ -542,6 +589,7 @@ impl Shell {
         crate::ui::start_cache::forget();
         self.switched = true;
         self.signed_in(token, window, cx);
+        true
     }
 
     /// The account's token was renewed (a password change): the stored login and the one kept for this run switch

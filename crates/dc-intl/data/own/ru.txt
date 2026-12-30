@@ -5987,3 +5987,7 @@ hPpw6H = Найти участников
 b6K+9r = Выбрать {count, plural, one {# участника} few {# участников} many {# участников} other {# участника}}
 BGdrAB = Введите хотя бы один ID или имя пользователя
 8B1n+M = Введите не больше {max, number} записей
+
+accounts.notifications = Уведомления со всех аккаунтов
+accounts.notifications-about = Получай уведомления и с других своих аккаунтов на этом устройстве. Каждый остаётся подключённым в фоне.
+accounts.notification-for = Для {username}

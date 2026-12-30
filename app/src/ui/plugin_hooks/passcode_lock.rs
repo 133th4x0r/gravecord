@@ -354,7 +354,9 @@ impl Root {
         if locked()
             && matches!(
                 &update,
-                Update::NotificationClicked(_) | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
+                Update::NotificationClicked(_)
+                    | Update::OtherAccountClicked { .. }
+                    | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
             )
         {
             self.passcode.held = Some(Held::Update(Box::new(update)));

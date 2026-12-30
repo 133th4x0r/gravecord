@@ -1326,7 +1326,7 @@ pub(super) fn rotated_svg(
 
 /// Mention badge (`320264:x`, `.wrapper_t2U4kv` in `10071.css`):
 /// `padding: 3px 6px`, `rounded(px(3.))`, `12px/12px` weight `500`, `--white` on `--background-feedback-notification`.
-fn mention_badge(count: u64) -> gpui::Div {
+pub(super) fn mention_badge(count: u64) -> gpui::Div {
     let label = if count < 1000 {
         count.to_string()
     } else {

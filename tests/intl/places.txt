@@ -371,6 +371,7 @@ hidden ui/settings/voice.rs fn stored_name
 hidden crates/dc-clips/recorder.rs const UNKNOWN_SOURCE
 hidden crates/dc-state/confusables.rs *
 hidden crates/dc-state/display_name_styles.rs fn face
+hidden crates/dc-state/watch.rs .dispatch
 
 # Gravecord's own texts.
 own ui/voice_panel/rtc_debug.rs *
@@ -417,6 +418,8 @@ hidden ui/settings/voice.rs fn windows_key_name
 hidden ui/settings/voice.rs fn windows_code
 hidden ui/settings/voice.rs fn shortcut_text
 hidden ui/settings/notifications_page.rs const TTS_TYPES
+drawn ui/settings/notifications_page.rs Switch.label
+drawn ui/settings/notifications_page.rs Switch.description
 hidden ui/settings/voice_camera/background/clip.rs *
 hidden ui/settings/voice_camera.rs dc_media::Error::Unsupported
 drawn ui/settings/keybinds.rs fn plugin_action
