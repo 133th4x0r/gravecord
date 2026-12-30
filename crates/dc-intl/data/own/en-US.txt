@@ -4103,7 +4103,6 @@ plugins.native-settings = settings open at once, with nothing to load
 plugins.native-krisp = gravecord has no Krisp module
 plugins.native-download = Download saves a file straight to your Downloads folder
 plugins.native-crown = the member list shows the owner's crown in servers of any size
-plugins.native-middle-click = a middle click never pastes and never opens a link
 plugins.native-paste-link = a link pasted over selected text replaces it
 plugins.native-middle-paste = a middle click never pastes
 plugins.native-links = copied message links are always discord.com links

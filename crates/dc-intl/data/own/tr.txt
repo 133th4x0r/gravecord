@@ -4381,7 +4381,6 @@ plugins.native-settings = ayarlar hiçbir şey yüklemeden hemen açılır
 plugins.native-krisp = gravecord'da Krisp modülü yok
 plugins.native-download = İndir, dosyayı doğrudan İndirilenler klasörüne kaydeder
 plugins.native-crown = üye listesi sahibin tacını her boyuttaki sunucuda gösterir
-plugins.native-middle-click = orta tık hiçbir zaman yapıştırmaz ve bağlantı açmaz
 plugins.native-paste-link = seçili metnin üzerine yapıştırılan bağlantı onun yerine geçer
 plugins.native-middle-paste = orta tık hiçbir zaman yapıştırmaz
 plugins.native-links = kopyalanan mesaj bağlantıları her zaman discord.com bağlantısıdır
