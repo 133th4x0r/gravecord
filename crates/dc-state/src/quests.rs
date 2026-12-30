@@ -175,7 +175,7 @@ impl SortMethod {
     pub fn label(self) -> &'static str {
         match self {
             SortMethod::Suggested => dc_intl::t("gBfXPZ"),
-            SortMethod::MostRecent => dc_intl::tr("Most Recent"),
+            SortMethod::MostRecent => dc_intl::t("K6oEu2"),
             SortMethod::ExpiringSoon => dc_intl::t("IB22n3"),
             SortMethod::RecentlyEnrolled => dc_intl::t("BB+2tX"),
         }
@@ -251,10 +251,10 @@ impl Filter {
     pub fn label(self) -> &'static str {
         match self {
             Filter::RewardVirtualCurrency => dc_intl::t("ElYQFS"),
-            Filter::RewardCollectible => dc_intl::tr("Avatar Decoration"),
+            Filter::RewardCollectible => dc_intl::t("Jg17Ut"),
             Filter::RewardInGame => dc_intl::t("O/J2kr"),
             Filter::TaskVideo => dc_intl::t("e0iISA"),
-            Filter::TaskPlay => dc_intl::tr("Play"),
+            Filter::TaskPlay => dc_intl::t("1nJR4p"),
         }
     }
 }

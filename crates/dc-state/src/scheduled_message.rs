@@ -338,17 +338,17 @@ pub fn limit(has_tier_two: bool) -> (u32, bool) {
     if has_tier_two { (25, false) } else { (1, true) }
 }
 
-/// `Y8`: the state line of a listed message, and whether it is an error.
+/// `Y8` of module 566908: the state line of a listed message, and whether it is an error.
 pub fn state_message(state: u64) -> Option<(bool, &'static str)> {
     Some(match state {
-        STATE_SCHEDULED => (false, dc_intl::tr("Scheduled")),
-        STATE_ERROR_CHANNEL_NOT_FOUND => (true, dc_intl::tr("Message could not be sent")),
-        STATE_ERROR_USER_NOT_FOUND => (true, dc_intl::tr("Message could not be sent")),
+        STATE_SCHEDULED => (false, dc_intl::t("Fn6Odn")),
+        STATE_ERROR_CHANNEL_NOT_FOUND => (true, dc_intl::t("v5O2dK")),
+        STATE_ERROR_USER_NOT_FOUND => (true, dc_intl::t("j8uIfG")),
         STATE_ERROR_USER_CANNOT_USE_SCHEDULED_MESSAGES => {
             (true, dc_intl::t("w6zHX/"))
         }
-        STATE_ERROR_SEND_FAILED => (true, dc_intl::tr("Message could not be sent")),
-        STATE_ERROR_SCHEDULED_MESSAGES_DISABLED => (true, dc_intl::tr("Message could not be sent")),
+        STATE_ERROR_SEND_FAILED => (true, dc_intl::t("pflV7z")),
+        STATE_ERROR_SCHEDULED_MESSAGES_DISABLED => (true, dc_intl::t("j8uIfG")),
         _ => return None,
     })
 }
