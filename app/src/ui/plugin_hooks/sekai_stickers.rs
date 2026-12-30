@@ -504,7 +504,7 @@ impl Root {
                                 .child(search_ed),
                         )
                         .child(
-                            action_chip("sekai-picker-back", "Back", false, false).on_click(
+                            action_chip("sekai-picker-back", dc_intl::tr("Back"), false, false).on_click(
                                 cx.listener(|_, _, _, cx| {
                                     STATE.with(|s| s.borrow_mut().picker_open = false);
                                     cx.notify();
@@ -652,7 +652,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child("Text"),
+                                .child(dc_intl::tr("Text")),
                         )
                         .child(
                             div()
@@ -666,7 +666,7 @@ impl Root {
                         )
                         .child(step_row(
                             "sekai-rot",
-                            "Rotate",
+                            dc_intl::tr("Rotate"),
                             spec.rotate,
                             (2.0, -45.0, 45.0),
                             |s, v| s.rotate = v,
@@ -760,7 +760,7 @@ impl Root {
                 action_chip("sekai-save-btn", "Save PNG", false, false)
                     .on_click(cx.listener(|this, _, _, cx| this.save_current_sticker(cx)))
                     .into_any_element(),
-                action_chip("sekai-send-btn", "Send Sticker", true, false)
+                action_chip("sekai-send-btn", dc_intl::tr("Send Sticker"), true, false)
                     .on_click(cx.listener(|this, _, _, cx| this.send_current_sticker(cx)))
                     .into_any_element(),
             ]));

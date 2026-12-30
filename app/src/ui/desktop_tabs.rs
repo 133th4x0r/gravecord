@@ -771,19 +771,19 @@ impl Root {
             );
         }
         let label = if route.discover.is_some() {
-            "Discover"
+            dc_intl::tr("Discover")
         } else if route.shop {
-            "Shop"
+            dc_intl::tr("Shop")
         } else if route.nitro {
             "Nitro"
         } else if route.quests {
-            "Quests"
+            dc_intl::tr("Quests")
         } else if route.message_requests {
-            "Message Requests"
+            dc_intl::tr("Message Requests")
         } else if route.library {
-            "Library"
+            dc_intl::tr("Library")
         } else {
-            "Friends"
+            dc_intl::t("2C4YGg")
         };
         (dc_intl::tr(label).to_owned(), pict("home_friends"))
     }

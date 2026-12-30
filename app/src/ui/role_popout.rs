@@ -78,7 +78,7 @@ pub(super) fn count_label(count: Option<u64>) -> Option<String> {
 /// The line under the rows when the role has more members than the store knows (`9oMmZC`: "+{count} more").
 pub(super) fn more_label(count: Option<u64>, listed: usize) -> Option<String> {
     let count = count?;
-    (count > listed as u64).then(|| format!("+{} more", count - listed as u64))
+    (count > listed as u64).then(|| dc_intl::msg!("9oMmZC", count = count - listed as u64))
 }
 
 /// `--shadow-high`, as the profile popout paints it.

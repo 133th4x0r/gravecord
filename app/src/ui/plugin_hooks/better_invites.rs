@@ -28,7 +28,7 @@ pub(in crate::ui) fn expiry_label(expires_at: &str, now_secs: i64) -> Option<Str
     let parsed = chrono::DateTime::parse_from_rfc3339(expires_at.trim()).ok()?;
     let delta = parsed.timestamp() - now_secs;
     if delta <= 0 {
-        return Some("This invite has expired".to_owned());
+        return Some(dc_intl::tr("This invite has expired").to_owned());
     }
     let rel = if delta < 60 {
         "in less than a minute".to_owned()
@@ -145,7 +145,7 @@ impl Root {
         let username = inviter
             .get("username")
             .and_then(Value::as_str)
-            .unwrap_or("Unknown");
+            .unwrap_or(dc_intl::t("yWkgeO"));
         let display = global_name.unwrap_or(username);
         let is_self = self
             .stores

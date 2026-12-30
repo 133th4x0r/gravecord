@@ -143,7 +143,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--control-secondary-text-default"))
-                                    .child("Copy")
+                                    .child(dc_intl::tr("Copy"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             decoded.clone(),
@@ -192,7 +192,7 @@ impl Root {
                             );
                         },
                     ),
-                    modal::button("decode-base64-close", "Close", Tone::Primary, |_, _, cx| {
+                    modal::button("decode-base64-close", dc_intl::tr("Close"), Tone::Primary, |_, _, cx| {
                         close();
                         cx.notify();
                     }),

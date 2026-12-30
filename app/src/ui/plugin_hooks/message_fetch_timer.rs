@@ -113,7 +113,7 @@ pub(in crate::ui) fn format_time_ago(elapsed: Duration) -> String {
     } else if minutes > 0 {
         format!("{minutes} minute{} ago", if minutes > 1 { "s" } else { "" })
     } else {
-        "just now".to_owned()
+        dc_intl::tr("just now").to_owned()
     }
 }
 
@@ -132,7 +132,7 @@ pub(in crate::ui) fn indicator_for(channel: Id) -> Option<(String, String, Hsla)
     let display = if cfg.show_ms {
         format!("{ms}ms")
     } else {
-        format!("{secs}s")
+        dc_intl::format("pyvjRp", &[("seconds", dc_intl::Arg::Num(secs as f64))])
     };
     let tooltip = format!(
         "Messages loaded in {ms}ms ({})",

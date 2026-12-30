@@ -50,12 +50,12 @@ pub(in crate::ui) fn claim_partner_reward_request(promo_id: &str) -> Request {
 
 /// The tiers of the Gifting Badge. The name is the server's own (`t.name`, module 158935 `dQ`), not a message.
 const TIERS: [(&str, &str, &str); 6] = [
-    ("Patron", "Gifted 1x", "gift-box"),
-    ("Champion", "Gifted 2x", "gift-champion"),
-    ("Luminary", "Gifted 3x", "gift-luminary"),
-    ("Icon", "Gifted 6x", "gift-icon"),
-    ("Hero", "Gifted 10x", "gift-hero"),
-    ("Legend", "Gifted 20x", "gift-legend"),
+    ("Patron", "1", "gift-box"),
+    ("Champion", "2", "gift-champion"),
+    ("Luminary", "3", "gift-luminary"),
+    ("Icon", "6", "gift-icon"),
+    ("Hero", "10", "gift-hero"),
+    ("Legend", "20", "gift-legend"),
 ];
 
 fn text(
@@ -255,7 +255,7 @@ impl Root {
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .text_color(color("--text-muted"))
-                        .child("Feeling generous? Give someone the gift of ")
+                        .child(crate::ui::message_text::split_message("HezvJ8", &[], "$link").0)
                         .child(
                             div()
                                 .id("gifts-nitro-link")
@@ -267,7 +267,7 @@ impl Root {
                                     this.open_nitro(cx);
                                 })),
                         )
-                        .child(" and make their day!"),
+                        .child(crate::ui::message_text::split_message("HezvJ8", &[], "$link").2),
                 )
                 .into_any_element();
         }

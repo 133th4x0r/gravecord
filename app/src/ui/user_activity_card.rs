@@ -383,8 +383,8 @@ pub(crate) fn format_activity_header(data: &UserActivityCardData) -> String {
         && let Some(platform) = data.platform.as_deref()
     {
         let label = match platform.to_ascii_lowercase().as_str() {
-            "ps4" => Some("PS4"),
-            "ps5" => Some("PS5"),
+            "ps4" => Some(dc_intl::t("fJyyQn")),
+            "ps5" => Some(dc_intl::t("oElqN5")),
             "xbox" => Some("Xbox"),
             "samsung" => Some("Samsung Galaxy"),
             _ => None,

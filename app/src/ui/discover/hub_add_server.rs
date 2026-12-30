@@ -138,7 +138,7 @@ impl Root {
             // `.textArea_uI0xjn` keeps `line-height: normal`: 21px for gg sans at 16px.
             style.line_height = 21.;
             let mut ed = Editor::new(style, cx);
-            ed.set_placeholder(dc_intl::t("VzuITC").to_owned());
+            ed.set_placeholder_key("VzuITC");
             ed.set_max_utf16(200);
             // A `textarea`: Enter is a new line.
             ed.set_enter_inserts_newline(true);
@@ -723,7 +723,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::t("JGDkfg").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::t("JGDkfg"))),
                             )
                             .children((1..HUB_TEMPLATES.len()).map(tpl_row)),
                     )

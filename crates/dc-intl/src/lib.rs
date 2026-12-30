@@ -389,6 +389,11 @@ const EN_US_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/en-US.json"));
 /// Pre-sorted compact entry index emitted by `build.rs` into `.rdata` so `en_us()` loads with zero heap allocation.
 static EN_US_ENTRIES: &[Entry] = include!(concat!(env!("OUT_DIR"), "/en-US-entries.rs"));
 
+/// The en-US catalog's JSON.
+pub fn en_us_json() -> &'static str {
+    EN_US_JSON
+}
+
 fn en_us() -> &'static Catalog {
     static EN_US: OnceLock<Catalog> = OnceLock::new();
     EN_US.get_or_init(|| Catalog {
@@ -656,6 +661,31 @@ pub fn format_runs(key: &str, values: &Args<'_>) -> Vec<(String, Option<Box<str>
     }
 }
 
+/// [`format_runs`] with the address of each run: a `$link` tag names it in its control part (`<$link>text</$link>`
+/// with `privacyPolicyURL`), and the links of a message come in another order in some languages.
+pub fn link_runs(key: &str, values: &Args<'_>) -> Vec<(String, Option<Box<str>>, Option<String>)> {
+    let Some((locale, message)) = message(key) else {
+        return Vec::new();
+    };
+    let formatters = locale_data::formatters(locale);
+    let mut out = Vec::new();
+    for node in &message.nodes {
+        let address = match node {
+            Node::Tag {
+                control: Some(control),
+                ..
+            } => Some(format::plain(control, values, formatters)),
+            _ => None,
+        };
+        out.extend(
+            format::runs(std::slice::from_ref(node), values, formatters)
+                .into_iter()
+                .map(|(text, tag)| (text, tag, address.clone())),
+        );
+    }
+    out
+}
+
 /// `intl.string`: the message reserialized, rich-text tags as markdown and placeholders as `{name}`.
 pub fn string(key: &str) -> Cow<'static, str> {
     match message(key) {
@@ -736,17 +766,98 @@ pub fn template_key(skeleton_text: &str) -> Option<&'static str> {
     static TEMPLATES: OnceLock<std::collections::HashMap<String, &'static str>> = OnceLock::new();
     let templates = TEMPLATES.get_or_init(|| {
         let mut map = std::collections::HashMap::new();
-        en_us().each_message(|key, message| {
-            let mut text = String::new();
-            skeleton(&message.nodes, &mut text);
-            if text.contains(TEMPLATE_HOLE) && !map.contains_key(&text) {
-                let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
-                map.insert(text, key);
+        each_skeleton(&mut |key, text| {
+            if text.contains(TEMPLATE_HOLE) && !map.contains_key(text) {
+                map.insert(text.to_owned(), key);
             }
         });
         map
     });
     templates.get(skeleton_text).copied()
+}
+
+/// Calls `each` with the key of every en-US message and its words: without its tags, each run of values a
+/// [`TEMPLATE_HOLE`].
+pub fn each_skeleton(each: &mut dyn FnMut(&'static str, &str)) {
+    en_us().each_message(|key, message| {
+        let mut text = String::new();
+        skeleton(&message.nodes, &mut text);
+        each(Box::leak(key.to_owned().into_boxed_str()), &text);
+    });
+}
+
+/// Calls `each` with the key of every en-US message that counts or chooses, and its words in each of its forms: `# vote`
+/// and `# votes`, each run of values a [`TEMPLATE_HOLE`].
+pub fn each_form(each: &mut dyn FnMut(&'static str, &str)) {
+    fn names<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
+        for node in nodes {
+            match node {
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    for (name, nodes) in options {
+                        if !out.contains(&&**name) {
+                            out.push(name);
+                        }
+                        names(nodes, out);
+                    }
+                }
+                Node::Tag { children, .. } => names(children, out),
+                _ => {}
+            }
+        }
+    }
+    fn form(nodes: &[Node], chosen: &str, out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => out.push_str(text),
+                Node::Tag { children, .. } => form(children, chosen, out),
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    let named = |name: &str| options.iter().find(|(known, _)| &**known == name);
+                    if let Some((_, nodes)) = named(chosen).or_else(|| named("other")).or(options.last()) {
+                        form(nodes, chosen, out);
+                    }
+                }
+                _ if out.ends_with(TEMPLATE_HOLE) => {}
+                _ => out.push(TEMPLATE_HOLE),
+            }
+        }
+    }
+    en_us().each_message(|key, message| {
+        let mut chosen = Vec::new();
+        names(&message.nodes, &mut chosen);
+        if chosen.is_empty() {
+            return;
+        }
+        let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
+        for name in chosen {
+            let mut text = String::new();
+            form(&message.nodes, name, &mut text);
+            each(key, &text);
+        }
+    });
+}
+
+/// Calls `each` with the key and every piece of plain words of the en-US messages that are more than one text: what
+/// stands before, inside and after their tags, values and choices.
+pub fn each_piece(each: &mut dyn FnMut(&'static str, &str)) {
+    fn walk(nodes: &[Node], key: &'static str, each: &mut dyn FnMut(&'static str, &str)) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => each(key, text),
+                Node::Tag { children, .. } => walk(children, key, each),
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    for (_, nodes) in options {
+                        walk(nodes, key, each);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    en_us().each_message(|key, message| {
+        if message.nodes.len() > 1 || !matches!(message.nodes.first(), Some(Node::Text(_))) {
+            walk(&message.nodes, Box::leak(key.to_owned().into_boxed_str()), each);
+        }
+    });
 }
 
 /// The keys of the literal en-US messages whose text is `text`, in catalog order.
@@ -783,13 +894,13 @@ fn resolve<'a>(text: &'a str, catalog: Option<&'static Catalog>) -> Resolved<'a>
     if keys.peek().is_none() {
         return Resolved::Unknown;
     }
-    let translation = |key: &str| -> &'a str {
-        catalog
-            .and_then(|catalog| catalog.get(key))
-            .and_then(|message| message.text.as_deref())
-            .unwrap_or(text)
-    };
-    let translations: Vec<&'a str> = keys.map(translation).collect();
+    // A key the locale has not translated says nothing about the text, so it does not count for English.
+    let translations: Vec<&'a str> = keys
+        .filter_map(|key| catalog?.get(key)?.text.as_deref())
+        .collect();
+    if translations.is_empty() {
+        return Resolved::One(text);
+    }
     if translations.iter().all(|found| *found == translations[0]) {
         return Resolved::One(translations[0]);
     }
@@ -904,6 +1015,15 @@ macro_rules! t {
     };
     ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {
         $crate::format($key, &[$((stringify!($name), $crate::Arg::from($value))),+])
+    };
+}
+
+/// `msg!("key", name = value, ...)` is [`format`] with anything that prints as a value, taken by reference as
+/// `format!` does: `msg!("LM4ufZ", members = count)`.
+#[macro_export]
+macro_rules! msg {
+    ($key:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::format($key, &[$((stringify!($name), $crate::Arg::shown(&$value))),+])
     };
 }
 

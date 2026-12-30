@@ -329,7 +329,7 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
             .font_weight(FontWeight(600.))
             .text_color(color("--primary-200"))
             .group_hover(group, |style| style.text_color(color("--white")))
-            .child(dc_intl::t!("F+x38C").to_uppercase()),
+            .child(dc_intl::uppercase(dc_intl::t("F+x38C"))),
     )
 }
 
@@ -1417,9 +1417,7 @@ pub(crate) fn clip_overflow_label(extra: usize) -> String {
 fn format_clip_date(raw: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(raw)
         .map(|dt| {
-            dt.to_local()
-                .format("%b %-d, %Y")
-                .to_string()
+            super::timestamps::date_words(dt.to_local().date_naive(), "yMMMd")
         })
         .unwrap_or_else(|_| raw.to_owned())
 }

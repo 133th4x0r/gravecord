@@ -138,7 +138,7 @@ impl Root {
             .iter()
             .find(|c| c.id == channel_id)
         else {
-            return "Direct Message".to_owned();
+            return dc_intl::tr("Direct Message").to_owned();
         };
         if ch.kind == 3 {
             return self.private_channel_name(ch);
@@ -146,7 +146,7 @@ impl Root {
         self.stores
             .dm_recipient(ch)
             .map(|u| u.display_name().to_owned())
-            .unwrap_or_else(|| "Direct Message".to_owned())
+            .unwrap_or_else(|| dc_intl::tr("Direct Message").to_owned())
     }
 
     /// Records a newly opened DM / Group DM channel in RecentDMSwitcher history.

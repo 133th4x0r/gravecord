@@ -394,7 +394,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(color("--brand-400"))
                             .child(icon("cp_schedule", 14., "--brand-400"))
-                            .child(div().min_w_0().child(format!("Scheduled for {when_label}"))),
+                            .child(div().min_w_0().child(dc_intl::msg!("PTebCR", startTime = when_label))),
                     )
                     .child(
                         div()
@@ -412,7 +412,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("phantom-send-{}", item.id)),
-                            "Send Now",
+                            dc_intl::tr("Send Now"),
                             true,
                             false,
                         )
@@ -426,7 +426,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("phantom-cancel-{}", item.id)),
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             false,
                             false,
                         )
@@ -520,11 +520,11 @@ impl Root {
             return Some(modal::render(
                 Spec {
                     id: "schedule-time-modal",
-                    title: "Schedule Message".into(),
+                    title: dc_intl::tr("Schedule Message").into(),
                     subtitle: None,
                     body: Some(body.into_any_element()),
                     buttons: vec![
-                        modal::button("sched-cancel", "Cancel", Tone::Secondary, |_, _, cx| {
+                        modal::button("sched-cancel", dc_intl::tr("Cancel"), Tone::Secondary, |_, _, cx| {
                             UI.with(|u| u.borrow_mut().time_modal = None);
                             cx.notify();
                         }),
@@ -624,7 +624,7 @@ impl Root {
                             .child(
                                 action_chip(
                                     SharedString::from(format!("sched-list-send-{}", item.id)),
-                                    "Send Now",
+                                    dc_intl::tr("Send Now"),
                                     true,
                                     false,
                                 )
@@ -640,7 +640,7 @@ impl Root {
                             .child(
                                 action_chip(
                                     SharedString::from(format!("sched-list-del-{}", item.id)),
-                                    "Cancel",
+                                    dc_intl::tr("Cancel"),
                                     false,
                                     false,
                                 )
@@ -678,12 +678,12 @@ impl Root {
         Some(modal::render_large(
             Spec {
                 id: "scheduled-messages-modal",
-                title: "Scheduled Messages".into(),
+                title: dc_intl::tr("Scheduled Messages").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![modal::button(
                     "sched-list-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     Tone::Secondary,
                     |_, _, cx| {
                         UI.with(|u| u.borrow_mut().view_open = false);

@@ -1480,8 +1480,8 @@ impl Root {
             .hover(|style| style.opacity(1.))
             .children(
                 [
-                    ("edit-custom-status", "msg_edit", "Edit Status"),
-                    ("clear-custom-status", "msg_trash", "Clear Status"),
+                    ("edit-custom-status", "msg_edit", dc_intl::tr("Edit Status")),
+                    ("clear-custom-status", "msg_trash", dc_intl::tr("Clear Status")),
                 ]
                 .map(|(id, glyph, label)| {
                     self.with_tip(
@@ -2166,11 +2166,11 @@ impl Root {
                 .map(|c| {
                     (
                         match c {
-                            ClearAfter::Today => "Today",
+                            ClearAfter::Today => dc_intl::tr("Today"),
                             ClearAfter::Hours4 => "For 4 Hours",
-                            ClearAfter::Hour1 => "For 1 Hour",
-                            ClearAfter::Minutes30 => "For 30 Minutes",
-                            ClearAfter::Never => "Don't clear",
+                            ClearAfter::Hour1 => dc_intl::tr("For 1 Hour"),
+                            ClearAfter::Minutes30 => dc_intl::tr("For 30 Minutes"),
+                            ClearAfter::Never => dc_intl::tr("Don't clear"),
                         },
                         c.millis(),
                     )

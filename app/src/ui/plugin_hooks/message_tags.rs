@@ -407,7 +407,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().child(heading("Name")).child(field(name, false)))
+            .child(div().child(heading(dc_intl::tr("Name"))).child(field(name, false)))
             .child(div().child(heading("Response")).child(field(message, true)))
             .when(!detected.is_empty(), |this| {
                 this.child(
@@ -467,7 +467,7 @@ impl Root {
         let spec = modal::Spec {
             id: "message-tags-dialog",
             title: SharedString::from(if editing.is_some() {
-                "Edit Tag"
+                dc_intl::tr("Edit Tag")
             } else {
                 "Create New Tag"
             }),
@@ -486,13 +486,13 @@ impl Root {
             buttons: vec![
                 modal::button(
                     "message-tags-cancel",
-                    "Cancel",
+                    dc_intl::tr("Cancel"),
                     modal::Tone::Secondary,
                     |this, _, cx| this.close_tag_dialog(cx),
                 ),
                 modal::button(
                     "message-tags-save",
-                    if editing.is_some() { "Save" } else { "Create" },
+                    if editing.is_some() { dc_intl::tr("Save") } else { dc_intl::tr("Create") },
                     if ready {
                         modal::Tone::Primary
                     } else {
@@ -592,7 +592,7 @@ impl Root {
                     .text_size(px(14.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--control-primary-text-default"))
-                    .child("Create Tag")
+                    .child(dc_intl::tr("Create Tag"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_tag_dialog(None, cx))),
             )
             .into_any_element()

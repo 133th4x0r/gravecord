@@ -759,11 +759,11 @@ impl Root {
                         .flex()
                         .gap(px(4.))
                         .child(
-                            small("decor-change", "Change Decoration", true)
+                            small("decor-change", dc_intl::tr("Change Decoration"), true)
                                 .on_click(cx.listener(|this, _, _, cx| this.decor_change(cx))),
                         )
                         .when(can_remove, |this| {
-                            this.child(small("decor-remove", "Remove Decoration", false).on_click(
+                            this.child(small("decor-remove", dc_intl::tr("Remove Decoration"), false).on_click(
                                 cx.listener(|this, _, _, cx| this.decor_select(None, cx)),
                             ))
                         }),
@@ -781,7 +781,7 @@ impl Root {
                                 .cursor_pointer()
                                 .text_color(color("--text-link"))
                                 .hover(|style| style.underline())
-                                .child("Profiles")
+                                .child(dc_intl::tr("Profiles"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.open_profile_editor(cx)),
                                 ),
@@ -950,13 +950,13 @@ impl Root {
                         buttons: vec![
                             modal::button(
                                 "decor-guidelines-cancel",
-                                "Cancel",
+                                dc_intl::tr("Cancel"),
                                 modal::Tone::Secondary,
                                 |this, _, cx| this.decor_back(cx),
                             ),
                             modal::button(
                                 "decor-guidelines-continue",
-                                "Continue",
+                                dc_intl::tr("Continue"),
                                 modal::Tone::Primary,
                                 |this, _, cx| {
                                     crate::plugins::update(|state| {
@@ -985,7 +985,7 @@ impl Root {
             Shown::LogOut => modal::render_small_over_popouts(
                 modal::Spec {
                     id: "decor-log-out",
-                    title: SharedString::from("Log Out"),
+                    title: SharedString::from(dc_intl::tr("Log Out")),
                     subtitle: Some(
                         div()
                             .child("Are you sure you want to log out of Decor?")
@@ -995,13 +995,13 @@ impl Root {
                     buttons: vec![
                         modal::button(
                             "decor-log-out-cancel",
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             modal::Tone::Secondary,
                             |this, _, cx| this.decor_back(cx),
                         ),
                         modal::button(
                             "decor-log-out-confirm",
-                            "Log Out",
+                            dc_intl::tr("Log Out"),
                             modal::Tone::Critical,
                             |this, _, cx| {
                                 if let Some(me) = this.decor_me() {
@@ -1034,13 +1034,13 @@ impl Root {
                         buttons: vec![
                             modal::button(
                                 "decor-delete-cancel",
-                                "Cancel",
+                                dc_intl::tr("Cancel"),
                                 modal::Tone::Secondary,
                                 |this, _, cx| this.decor_back(cx),
                             ),
                             modal::button(
                                 "decor-delete-confirm",
-                                "Delete",
+                                dc_intl::t("oyYWHE"),
                                 modal::Tone::Critical,
                                 move |this, _, cx| this.decor_delete(decoration.clone(), cx),
                             ),
@@ -1210,7 +1210,7 @@ impl Root {
                 .into_any_element(),
         );
         let mut sections = vec![section(
-            "Your Decorations".to_owned(),
+            dc_intl::tr("Your Decorations").to_owned(),
             Some("You can delete your own decorations by right clicking on them.".to_owned()),
             items,
         )];
@@ -1268,7 +1268,7 @@ impl Root {
                 div()
                     .text_size(px(14.))
                     .text_color(color("--text-default"))
-                    .child(format!("Created by @{name}"))
+                    .child(dc_intl::msg!("+3iypQ", username = format!("@{name}")))
             }))
             .children(active_preset.map(|preset| {
                 let id = preset.id.clone();
@@ -1303,7 +1303,7 @@ impl Root {
             .child(modal::small_footer_button(
                 modal::button(
                     "decor-log-out",
-                    "Log Out",
+                    dc_intl::tr("Log Out"),
                     modal::Tone::CriticalSecondary,
                     |_, _, cx| {
                         with(|state| state.dialog = Some(Dialog::LogOut));
@@ -1339,19 +1339,19 @@ impl Root {
         modal::render_large_over_layers(
             modal::Spec {
                 id: "decor-change",
-                title: SharedString::from("Change Decoration"),
+                title: SharedString::from(dc_intl::tr("Change Decoration")),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     modal::button(
                         "decor-change-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, cx| this.decor_close(cx),
                     ),
                     modal::button(
                         "decor-change-apply",
-                        "Apply",
+                        dc_intl::t("A8t4Nf"),
                         if can_apply {
                             modal::Tone::Primary
                         } else {
@@ -1415,7 +1415,7 @@ impl Root {
             }))
             .child(
                 div()
-                    .child(heading("File"))
+                    .child(heading(dc_intl::tr("File")))
                     .child(
                         div()
                             .flex()
@@ -1438,12 +1438,12 @@ impl Root {
                                     } else {
                                         "--text-muted"
                                     }))
-                                    .child(filename.unwrap_or_else(|| "Choose a file".to_owned())),
+                                    .child(filename.unwrap_or_else(|| dc_intl::tr("Choose a file").to_owned())),
                             )
                             .child(modal::small_footer_button(
                                 modal::button(
                                     "decor-create-browse",
-                                    "Browse",
+                                    dc_intl::tr("Browse"),
                                     modal::Tone::Primary,
                                     |this, _, cx| this.decor_choose_file(cx),
                                 ),
@@ -1454,7 +1454,7 @@ impl Root {
             )
             .child(
                 div()
-                    .child(heading("Name"))
+                    .child(heading(dc_intl::tr("Name")))
                     .child(
                         div()
                             .cursor_text()
@@ -1547,7 +1547,7 @@ impl Root {
                 buttons: vec![
                     modal::button(
                         "decor-create-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, cx| this.decor_back(cx),
                     ),

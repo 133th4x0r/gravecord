@@ -802,7 +802,7 @@ impl Root {
                                     .cursor_pointer()
                                     .text_size(px(11.))
                                     .text_color(super::color("--text-link"))
-                                    .child("Reviews")
+                                    .child(dc_intl::tr("Reviews"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.profile = None;
                                         this.open_review_db_modal(id, name.clone(), cx);

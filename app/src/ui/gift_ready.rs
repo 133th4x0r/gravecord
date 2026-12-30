@@ -260,7 +260,7 @@ impl Root {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("J019jZ").to_owned());
+            editor.set_placeholder_key("J019jZ");
             editor
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -593,7 +593,7 @@ impl Root {
         let search_editor = modal.search_editor.clone();
         let picker_scroll = modal.picker_scroll.clone();
         let send_btn_label = if modal.sending {
-            "Sending..."
+            dc_intl::tr("Sending...")
         } else {
             dc_intl::t("+EgwQn")
         };

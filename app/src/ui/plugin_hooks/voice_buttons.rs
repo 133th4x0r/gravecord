@@ -202,12 +202,12 @@ impl Root {
                 if use_server_mute {
                     "Unserver Mute"
                 } else {
-                    "Unmute"
+                    dc_intl::t("6QK4H+")
                 }
             } else if use_server_mute {
-                "Server Mute"
+                dc_intl::tr("Server Mute")
             } else {
-                "Mute"
+                dc_intl::t("w4m945")
             };
             let tip = format!("{action} {}", if is_self { "yourself" } else { &label });
             let tint = if effective_mute {
@@ -273,12 +273,12 @@ impl Root {
                 if use_server_deafen {
                     "Unserver Deafen"
                 } else {
-                    "Undeafen"
+                    dc_intl::tr("Undeafen")
                 }
             } else if use_server_deafen {
-                "Server Deafen"
+                dc_intl::tr("Server Deafen")
             } else {
-                "Deafen"
+                dc_intl::tr("Deafen")
             };
             let tip = format!("{action} {}", if is_self { "yourself" } else { &label });
             let tint = if effective_deaf {

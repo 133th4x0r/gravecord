@@ -237,7 +237,7 @@ pub(in crate::ui) fn transcriber_embed(key: &str, salt: usize) -> Option<AnyElem
                     .bg(color("--control-primary-background-default"))
                     .text_size(px(14.))
                     .text_color(color("--control-primary-text-default"))
-                    .child("Retry")
+                    .child(dc_intl::tr("Retry"))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         with(|state| state.pending.push(Action::Retry(key.clone())));
@@ -417,7 +417,7 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder("Search".to_owned());
+            editor.set_placeholder_message("Search");
             editor
         });
         let sub = cx.subscribe(
@@ -742,7 +742,7 @@ impl Root {
                     ),
             )
             .child(
-                div().child(heading("Action")).child(
+                div().child(heading(dc_intl::t("1o2/IM"))).child(
                     div()
                         .flex()
                         .flex_col()
@@ -768,7 +768,7 @@ impl Root {
                 body: Some(body),
                 buttons: vec![modal::button(
                     "voice-transcribe-start",
-                    "Start",
+                    dc_intl::tr("Start"),
                     modal::Tone::Primary,
                     |this, _, cx| {
                         let Some((key, url, language, translate)) =
@@ -887,7 +887,7 @@ impl Root {
         if error.is_some() {
             buttons.push(modal::button(
                 "voice-transcribe-retry-modal",
-                "Retry",
+                dc_intl::tr("Retry"),
                 modal::Tone::Primary,
                 |this, _, cx| {
                     let Some((url, language, translate)) = with(|state| match &state.dialog {
@@ -926,11 +926,11 @@ impl Root {
             ));
             buttons.push(modal::button(
                 "voice-transcribe-copy-modal",
-                "Copy Text",
+                dc_intl::tr("Copy Text"),
                 modal::Tone::Secondary,
                 move |this, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                    this.show_success_toast("Copied!".to_owned(), cx);
+                    this.show_success_toast(dc_intl::tr("Copied!").to_owned(), cx);
                 },
             ));
         }

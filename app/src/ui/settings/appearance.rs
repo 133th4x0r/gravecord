@@ -930,7 +930,7 @@ impl Root {
                                         // `np0X/u`
                                         super::described(
                                             &[(
-                                                dc_intl::tr("Make Discord yours. Only with Nitro."),
+                                                "Make Discord yours. Only with Nitro.",
                                                 false,
                                             )],
                                             "--text-subtle",
@@ -943,14 +943,14 @@ impl Root {
                                             "appearance-themes-nitro".into(),
                                             &[
                                                 ("Unlock more themes with ", false),
-                                                (dc_intl::tr("Nitro"), true),
+                                                ("Nitro", true),
                                                 (".", false),
                                             ],
                                             "--text-subtle",
                                             Box::new(move |_, cx| {
                                                 let _ = root.update(cx, |this, cx| {
                                                     this.open_settings_section(
-                                                        dc_intl::tr("Nitro"),
+                                                        "Nitro",
                                                         cx,
                                                     );
                                                 });

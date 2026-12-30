@@ -174,10 +174,10 @@ impl SortMethod {
     /// `Js` of module 651892 (strings `gBfXPZ`, `K6oEu2`, `IB22n3`, `BB+2tX`).
     pub fn label(self) -> &'static str {
         match self {
-            SortMethod::Suggested => "Suggested",
-            SortMethod::MostRecent => "Most Recent",
-            SortMethod::ExpiringSoon => "Expiring Soon",
-            SortMethod::RecentlyEnrolled => "Started",
+            SortMethod::Suggested => dc_intl::t("gBfXPZ"),
+            SortMethod::MostRecent => dc_intl::t("K6oEu2"),
+            SortMethod::ExpiringSoon => dc_intl::t("IB22n3"),
+            SortMethod::RecentlyEnrolled => dc_intl::t("BB+2tX"),
         }
     }
 }
@@ -250,11 +250,11 @@ impl Filter {
     /// `up` of module 651892 (strings `ElYQFS`, `Jg17Ut`, `O/J2kr`, `e0iISA`, `1nJR4p`).
     pub fn label(self) -> &'static str {
         match self {
-            Filter::RewardVirtualCurrency => "Orbs",
-            Filter::RewardCollectible => "Avatar Decoration",
-            Filter::RewardInGame => "In-Game Rewards",
-            Filter::TaskVideo => "Watch",
-            Filter::TaskPlay => "Play",
+            Filter::RewardVirtualCurrency => dc_intl::t("ElYQFS"),
+            Filter::RewardCollectible => dc_intl::t("Jg17Ut"),
+            Filter::RewardInGame => dc_intl::t("O/J2kr"),
+            Filter::TaskVideo => dc_intl::t("e0iISA"),
+            Filter::TaskPlay => dc_intl::t("1nJR4p"),
         }
     }
 }

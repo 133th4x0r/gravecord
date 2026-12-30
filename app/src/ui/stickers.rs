@@ -87,7 +87,7 @@ impl StickerPicker {
     fn clear_inspection(&mut self, cx: &mut Context<Root>) {
         if self.hovered.take().is_some() {
             self.search.update(cx, |editor, cx| {
-                editor.set_placeholder("Find the perfect sticker".to_owned());
+                editor.set_placeholder_message("Find the perfect sticker");
                 cx.notify();
             });
         }
@@ -406,8 +406,8 @@ impl Root {
                 can_manage_current: can_manage,
                 can_use_external,
                 frequent: &frequent,
-                favorites_name: "Favorites",
-                recent_name: "Frequently Used",
+                favorites_name: dc_intl::t("y3LQCG"),
+                recent_name: dc_intl::t("6hjpXW"),
             },
             now,
         )
@@ -436,7 +436,7 @@ impl Root {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_placeholder("Find the perfect sticker".to_owned());
+            editor.set_placeholder_message("Find the perfect sticker");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -747,7 +747,7 @@ impl Root {
     fn inspect_sticker(&mut self, cell: Cell, cx: &mut Context<Self>) {
         let name = match &cell {
             Cell::Sticker(sticker) => sticker.name.clone(),
-            Cell::Create => "Upload a sticker to this server".to_owned(),
+            Cell::Create => dc_intl::tr("Upload a sticker to this server").to_owned(),
         };
         let Some(picker) = self.sticker_ui.picker.as_mut() else {
             return;
@@ -1068,8 +1068,8 @@ impl Root {
         // Module 357354 `tt` shows "Upload 15+ custom stickers with Server Boosting." only when the Boost level's
         // sticker slot count is 0, which the slot table (5, 15, 30, 60) never gives; every guild sees the first text.
         let (text, button) = (
-            "Your server is waiting for you to upload some stickers!",
-            "Manage Stickers",
+            dc_intl::tr("Your server is waiting for you to upload some stickers!"),
+            dc_intl::tr("Manage Stickers"),
         );
         div()
             .w_full()
@@ -1184,7 +1184,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--interactive-text-active"))
-                                    .child("Add Sticker"),
+                                    .child(dc_intl::tr("Add Sticker")),
                             ),
                     )
                     .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
@@ -1504,7 +1504,7 @@ impl Root {
                         .line_height(px(20.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-default"))
-                        .child("Upload a sticker to this server"),
+                        .child(dc_intl::tr("Upload a sticker to this server")),
                 )
                 .into_any_element(),
             Cell::Sticker(sticker) => {
@@ -1570,7 +1570,7 @@ impl Root {
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .text_color(color("--text-muted"))
-                        .child("Try searching for another term or select one below"),
+                        .child(dc_intl::tr("Try searching for another term or select one below")),
                 )
                 .child(
                     div()

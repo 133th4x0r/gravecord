@@ -197,7 +197,7 @@ impl Root {
                             .items_center()
                             .gap(px(6.))
                             .child(
-                                super::action_chip("iry-sync", "Sync Now", true, false).on_click(
+                                super::action_chip("iry-sync", dc_intl::tr("Sync Now"), true, false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.i_remember_you_sync_all();
                                         this.put_app_toast(
@@ -225,7 +225,7 @@ impl Root {
                                 ),
                             )
                             .child(
-                                super::action_chip("iry-clear", "Clear", false, false).on_click(
+                                super::action_chip("iry-clear", dc_intl::tr("Clear"), false, false).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         ensure_data(|data| {
                                             *data = BackupData::default();
@@ -306,7 +306,7 @@ impl Root {
                             .child(
                                 super::action_chip(
                                     SharedString::from(format!("iry-id-{}", u.id)),
-                                    "Copy ID",
+                                    dc_intl::tr("Copy ID"),
                                     false,
                                     false,
                                 )

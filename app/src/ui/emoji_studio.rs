@@ -747,7 +747,7 @@ impl Root {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_max_utf16(32);
-            editor.set_placeholder(dc_intl::t("U2JFHZ").to_owned());
+            editor.set_placeholder_key("U2JFHZ");
             editor.set_text(&initial_name);
             editor
         });

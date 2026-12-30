@@ -115,7 +115,7 @@ fn badges_of(flags: u64, profile: Option<&Value>, guild: Option<Id>) -> Vec<(Str
         })
         .filter_map(|badge| {
             Some((
-                badge["description"].as_str().unwrap_or("Badge").to_owned(),
+                badge["description"].as_str().unwrap_or(dc_intl::tr("Badge")).to_owned(),
                 badge["icon"].as_str()?.to_owned(),
             ))
         })
@@ -249,7 +249,7 @@ impl Root {
                         .text_size(px(12.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--control-secondary-text-default"))
-                        .child(if on { "Enabled" } else { "Hidden" })
+                        .child(if on { dc_intl::t("5IF76e") } else { dc_intl::tr("Hidden") })
                         .on_click(cx.listener(move |_, _, _, cx| {
                             crate::plugins::update(|state| {
                                 state.set_value(ID, key, &Value::Bool(!on));

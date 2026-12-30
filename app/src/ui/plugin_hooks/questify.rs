@@ -795,7 +795,7 @@ impl Root {
         let interactive = self
             .with_tip(
                 "questify-rail-tip",
-                Tip::rail(Body::Heading("Quests".into())),
+                Tip::rail(Body::Heading(dc_intl::tr("Quests").into())),
                 tile,
                 cx,
             )
@@ -1278,7 +1278,7 @@ impl Root {
                 .quests
                 .iter()
                 .find(|q| q.id == quest_id)
-                .map_or("Quest", |q| q.config.quest_name.as_str());
+                .map_or(dc_intl::t("P84bAD"), |q| q.config.quest_name.as_str());
             let (title, body) = completed_quest_notification_text(quest_name);
             self.plugin_notify(
                 Notification {
@@ -1397,7 +1397,7 @@ impl Root {
         }
 
         items.push(
-            item("questify-tile-copy-id", "Copy Quest ID")
+            item("questify-tile-copy-id", dc_intl::tr("Copy Quest ID"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.quests.menus.menu = None;
                     cx.write_to_clipboard(ClipboardItem::new_string(qid_copy.clone()));
@@ -1549,7 +1549,7 @@ impl Root {
                             .child(
                                 btn(
                                     format!("questify-order-hide-{}", status.wire()),
-                                    if is_hidden { "Hidden" } else { "Visible" },
+                                    if is_hidden { dc_intl::tr("Hidden") } else { "Visible" },
                                     is_hidden,
                                 )
                                 .when(!disabled, |el| {
@@ -2247,7 +2247,7 @@ impl Root {
             entry
         });
         if !ok && !body["refused"].as_bool().unwrap_or(false) {
-            let name = removed.as_ref().map_or("Quest", |e| e.quest_name.as_str());
+            let name = removed.as_ref().map_or(dc_intl::t("P84bAD"), |e| e.quest_name.as_str());
             self.put_app_toast(
                 format!("Activity auto-complete failed for {name}."),
                 false,

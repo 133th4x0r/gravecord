@@ -747,7 +747,7 @@ pub(super) fn search_result_items(own: bool, saved: SavedState) -> Vec<Item> {
         push_menu_group(
             &mut items,
             vec![Item::Entry(
-                "Copy",
+                dc_intl::tr("Copy"),
                 "menu_copy_text",
                 Action::CopySelection,
                 false,
@@ -756,7 +756,7 @@ pub(super) fn search_result_items(own: bool, saved: SavedState) -> Vec<Item> {
         push_menu_group(
             &mut items,
             vec![Item::Entry(
-                "Search with Google",
+                dc_intl::tr("Search with Google"),
                 "search",
                 Action::SearchGoogle,
                 false,
@@ -766,26 +766,26 @@ pub(super) fn search_result_items(own: bool, saved: SavedState) -> Vec<Item> {
     let mut actions = Vec::new();
     if !saved.failed && !saved.no_pin {
         actions.push(if saved.pinned {
-            Item::Entry("Unpin Message", "menu_pin_message", Action::Pin, false)
+            Item::Entry(dc_intl::tr("Unpin Message"), "menu_pin_message", Action::Pin, false)
         } else {
-            Item::Entry("Pin Message", "menu_pin_message", Action::Pin, false)
+            Item::Entry(dc_intl::tr("Pin Message"), "menu_pin_message", Action::Pin, false)
         });
     }
     actions.push(Item::Entry(
-        "Mark Unread",
+        dc_intl::tr("Mark Unread"),
         "menu_mark_unread",
         Action::MarkUnread,
         false,
     ));
     actions.push(Item::Entry(
-        "Copy Message Link",
+        dc_intl::tr("Copy Message Link"),
         "menu_copy_message_link",
         Action::CopyLink,
         false,
     ));
     if own || saved.delete_other {
         actions.push(Item::Danger(
-            "Delete Message",
+            dc_intl::tr("Delete Message"),
             "menu_delete_message",
             Action::Delete,
         ));
@@ -799,8 +799,8 @@ pub(super) fn search_result_items(own: bool, saved: SavedState) -> Vec<Item> {
         push_menu_group(
             &mut items,
             vec![
-                Item::Entry("Copy Message ID", "menu_id", Action::CopyId, false),
-                Item::Entry("Copy Author ID", "menu_id", Action::CopyAuthorId, false),
+                Item::Entry(dc_intl::tr("Copy Message ID"), "menu_id", Action::CopyId, false),
+                Item::Entry(dc_intl::tr("Copy Author ID"), "menu_id", Action::CopyAuthorId, false),
             ],
         );
     }
@@ -813,7 +813,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if saved.selection {
         // Modules 373963 and 826308: each of the two is a group of its own, ahead of the rest.
         items.push(Item::Entry(
-            "Copy",
+            dc_intl::tr("Copy"),
             "menu_copy_text",
             Action::CopySelection,
             false,
@@ -828,7 +828,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             ));
         } else {
             items.push(Item::Entry(
-                "Search with Google",
+                dc_intl::tr("Search with Google"),
                 "search",
                 Action::SearchGoogle,
                 false,
@@ -838,7 +838,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     let mut reactions = Vec::new();
     if !saved.no_react {
         reactions.push(Item::Entry(
-            "Add Reaction",
+            dc_intl::tr("Add Reaction"),
             "menu_add_reaction",
             Action::AddReaction,
             true,
@@ -846,7 +846,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if saved.reacted {
         reactions.push(Item::Entry(
-            "View Reactions",
+            dc_intl::tr("View Reactions"),
             "menu_view_reactions",
             Action::ViewReactions,
             false,
@@ -857,7 +857,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     let mut compose = Vec::new();
     if own && !saved.poll && !saved.failed {
         compose.push(Item::Entry(
-            "Edit Message",
+            dc_intl::tr("Edit Message"),
             "menu_edit_message",
             Action::Edit,
             false,
@@ -872,11 +872,11 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
         ));
     }
     if !saved.failed && !saved.no_reply {
-        compose.push(Item::Entry("Reply", "menu_reply", Action::Reply, false));
+        compose.push(Item::Entry(dc_intl::tr("Reply"), "menu_reply", Action::Reply, false));
     }
     if !saved.poll && !saved.failed {
         compose.push(Item::Entry(
-            "Forward",
+            dc_intl::tr("Forward"),
             "menu_forward",
             Action::Forward,
             false,
@@ -884,7 +884,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if !saved.no_thread {
         compose.push(Item::Entry(
-            "Create Thread",
+            dc_intl::tr("Create Thread"),
             "menu_create_thread",
             Action::Thread,
             false,
@@ -896,7 +896,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     // Module 761304 `tf`: the row is left out when the message has no text.
     if !saved.empty {
         actions.push(Item::Entry(
-            "Copy Text",
+            dc_intl::tr("Copy Text"),
             "menu_copy_text",
             Action::CopyText,
             false,
@@ -905,7 +905,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     // Not in the pinned client: Translate+, right after Copy Text (`plugin_hooks/translate_plus.rs`).
     if saved.translate {
         actions.push(Item::Entry(
-            "Translate",
+            dc_intl::tr("Translate"),
             "plugin_translate",
             Action::PluginTranslate,
             false,
@@ -985,22 +985,22 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if !saved.failed && !saved.no_pin {
         actions.push(if saved.pinned {
-            Item::Entry("Unpin Message", "menu_pin_message", Action::Pin, false)
+            Item::Entry(dc_intl::tr("Unpin Message"), "menu_pin_message", Action::Pin, false)
         } else {
-            Item::Entry("Pin Message", "menu_pin_message", Action::Pin, false)
+            Item::Entry(dc_intl::tr("Pin Message"), "menu_pin_message", Action::Pin, false)
         });
     }
     if !saved.reminder {
         actions.push(if saved.bookmarked {
             Item::Entry(
-                "Remove Bookmark",
+                dc_intl::tr("Remove Bookmark"),
                 "menu_remove_bookmark",
                 Action::Bookmark,
                 false,
             )
         } else {
             Item::Entry(
-                "Bookmark Message",
+                dc_intl::tr("Bookmark Message"),
                 "menu_bookmark_message",
                 Action::Bookmark,
                 false,
@@ -1009,28 +1009,28 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     actions.push(Item::Entry(
         if saved.reminder {
-            "Edit Reminder"
+            dc_intl::tr("Edit Reminder")
         } else {
-            "Create Reminder"
+            dc_intl::tr("Create Reminder")
         },
         "menu_create_reminder",
         Action::Reminder,
         true,
     ));
-    actions.push(Item::Entry("Apps", "menu_apps", Action::Apps, true));
+    actions.push(Item::Entry(dc_intl::tr("Apps"), "menu_apps", Action::Apps, true));
     if saved.failed {
         // `lXHojr`, between Apps and Mark Unread.
         actions.push(Item::Entry(
-            "Resend message",
+            dc_intl::tr("Resend message"),
             "system_refresh",
             Action::Resend,
             false,
         ));
     }
     actions.extend([
-        Item::Entry("Mark Unread", "menu_mark_unread", Action::MarkUnread, false),
+        Item::Entry(dc_intl::tr("Mark Unread"), "menu_mark_unread", Action::MarkUnread, false),
         Item::Entry(
-            "Copy Message Link",
+            dc_intl::tr("Copy Message Link"),
             "menu_copy_message_link",
             Action::CopyLink,
             false,
@@ -1039,9 +1039,9 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if !saved.empty {
         actions.push(Item::Entry(
             if saved.speaking {
-                "Stop Speaking Message"
+                dc_intl::tr("Stop Speaking Message")
             } else {
-                "Speak Message"
+                dc_intl::tr("Speak Message")
             },
             "menu_speak_message",
             Action::Speak,
@@ -1050,7 +1050,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if saved.poll_end {
         actions.push(Item::Entry(
-            "End Poll Now", // grdwwt
+            dc_intl::tr("End Poll Now"), // grdwwt
             "menu_end_poll",
             Action::EndPoll,
             false,
@@ -1062,22 +1062,22 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     let mut danger = Vec::new();
     if saved.manage_reactions {
         danger.push(Item::Danger(
-            "Remove Reactions",
+            dc_intl::tr("Remove Reactions"),
             "menu_remove_reactions",
             Action::RemoveReactions,
         ));
         danger.push(Item::Danger(
-            "Remove All Reactions",
+            dc_intl::t("iz3vYX"),
             "menu_remove_all_reactions",
             Action::RemoveAllReactions,
         ));
     }
     if !own {
-        danger.push(Item::Danger("Report Message", "menu_flag", Action::Report));
+        danger.push(Item::Danger(dc_intl::tr("Report Message"), "menu_flag", Action::Report));
     }
     if own || saved.delete_other {
         danger.push(Item::Danger(
-            "Delete Message",
+            dc_intl::tr("Delete Message"),
             "menu_delete_message",
             Action::Delete,
         ));
@@ -1100,13 +1100,13 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     // `tw` (module 253925) opens the group: the emoji's favourite row.
     match saved.favorite_emoji {
         Some(true) => pictures.push(Item::Entry(
-            "Unfavorite Emoji",
+            dc_intl::tr("Unfavorite Emoji"),
             "clips_star_outline",
             Action::FavoriteEmoji,
             false,
         )),
         Some(false) => pictures.push(Item::Entry(
-            "Favorite Emoji",
+            dc_intl::tr("Favorite Emoji"),
             "clips_star",
             Action::FavoriteEmoji,
             false,
@@ -1124,13 +1124,13 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     match saved.favorite_sticker {
         Some(true) => pictures.push(Item::Entry(
-            "Unfavorite Sticker",
+            dc_intl::tr("Unfavorite Sticker"),
             "clips_star_outline",
             Action::FavoriteSticker,
             false,
         )),
         Some(false) => pictures.push(Item::Entry(
-            "Favorite Sticker",
+            dc_intl::tr("Favorite Sticker"),
             "clips_star",
             Action::FavoriteSticker,
             false,
@@ -1180,7 +1180,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if saved.remix_image {
         pictures.push(Item::Entry(
-            "Remix",
+            dc_intl::tr("Remix"),
             "clips_pencil",
             Action::PluginRemixImage,
             false,
@@ -1196,7 +1196,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     }
     if saved.sensitive_media {
         pictures.push(Item::Entry(
-            "Mark As Not Sensitive",
+            dc_intl::tr("Mark As Not Sensitive"),
             "circle_warning",
             Action::MarkNotSensitive,
             false,
@@ -1218,7 +1218,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
         push_menu_group(
             &mut items,
             vec![Item::Entry(
-                "Copy Message ID",
+                dc_intl::tr("Copy Message ID"),
                 "menu_id",
                 Action::CopyId,
                 false,
@@ -2029,9 +2029,9 @@ impl Root {
         };
         super::actions::log_effect(
             if emoji.is_some() {
-                dc_intl::tr("Remove Reactions")
+                "Remove Reactions"
             } else {
-                dc_intl::tr("Remove All Reactions")
+                "Remove All Reactions"
             },
             "DELETE reactions",
             route.len(),

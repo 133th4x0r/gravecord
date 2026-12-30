@@ -195,7 +195,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if settings.notices {
-            self.plugin_notice(text.clone(), "OK".to_owned(), cx);
+            self.plugin_notice(text.clone(), dc_intl::tr("OK").to_owned(), cx);
         }
         let focused = self.notification_focused;
         self.plugin_notify(

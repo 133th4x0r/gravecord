@@ -475,13 +475,13 @@ impl Root {
         let copy = GlyphButton {
             name: "copy",
             icon: "clips_link",
-            tip: "Copy Link",
+            tip: dc_intl::tr("Copy Link"),
             enabled: true,
         };
         let open = GlyphButton {
             name: "open",
             icon: "inventory_spotify",
-            tip: "Open in Spotify",
+            tip: dc_intl::tr("Open in Spotify"),
             enabled: true,
         };
         div()
@@ -494,7 +494,7 @@ impl Root {
                 copy,
                 move |this, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
-                    this.show_success_toast("Link Copied!".into(), cx);
+                    this.show_success_toast(dc_intl::tr("Link Copied!").into(), cx);
                 },
                 cx,
             ))
@@ -555,7 +555,7 @@ impl Root {
                 let link = face.link.clone();
                 return row.child(self.spotify_word_button(
                     face,
-                    "Try Again",
+                    dc_intl::tr("Try Again"),
                     move |this, cx| this.retry_spotify_page(&link, cx),
                     cx,
                 ));
@@ -568,7 +568,7 @@ impl Root {
                 .gap(px(10.))
                 .child(self.spotify_word_button(
                     face,
-                    "Open in Spotify",
+                    dc_intl::tr("Open in Spotify"),
                     move |this, cx| this.follow_link(&url, &url, cx),
                     cx,
                 ))
@@ -625,9 +625,9 @@ impl Root {
             .as_ref()
             .and_then(|page| play::neighbour(&page.tracks, face.chosen, by));
         let (name, icon, tip) = if by < 0 {
-            ("previous", "player_previous", "Previous")
+            ("previous", "player_previous", dc_intl::tr("Previous"))
         } else {
-            ("next", "player_next", "Next")
+            ("next", "player_next", dc_intl::t("PDTjLN"))
         };
         let look = GlyphButton {
             name,
@@ -686,7 +686,7 @@ impl Root {
                 this.spotify_toggle(&link, cx);
                 cx.stop_propagation();
             }));
-        let tip = if active { "Pause" } else { "Play Preview" };
+        let tip = if active { dc_intl::tr("Pause") } else { "Play Preview" };
         self.with_tip(part, Tip::text(tip, Side::Top), button, cx)
             .into_any_element()
     }

@@ -353,12 +353,11 @@ fn bank_name(table: &[(&str, &'static str)], bank: &str) -> String {
     )
 }
 
-/// `eS` of module 739508 in en-US: `toLocaleString(locale, {month: "short"})`.
-fn short_month(month: u32) -> &'static str {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    MONTHS[(month.clamp(1, 12) - 1) as usize]
+/// `eS` of module 739508: `toLocaleString(locale, {month: "short"})`, "Nov" in en-US.
+fn short_month(month: u32) -> String {
+    chrono::NaiveDate::from_ymd_opt(2000, month.clamp(1, 12), 1)
+        .map(|date| crate::ui::timestamps::date_words(date, "MMM"))
+        .unwrap_or_default()
 }
 
 /// The sources of a `GET /users/@me/billing/payment-sources` answer, those the client knows.

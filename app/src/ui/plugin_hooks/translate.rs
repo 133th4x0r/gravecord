@@ -199,7 +199,7 @@ fn lang_name(code: &str) -> &str {
     LANGUAGES
         .iter()
         .find(|(c, _)| c.eq_ignore_ascii_case(code))
-        .map_or(code, |(_, name)| *name)
+        .map_or(code, |(_, name)| dc_intl::tr(name))
 }
 
 impl Root {
@@ -556,7 +556,7 @@ impl Root {
                                                 .truncate()
                                                 .text_size(px(13.))
                                                 .text_color(color("--text-strong"))
-                                                .child(*label),
+                                                .child(dc_intl::tr(label)),
                                         )
                                         .child(
                                             div()
@@ -635,13 +635,13 @@ impl Root {
                             } else {
                                 "--text-muted"
                             }))
-                            .child(if cfg.auto_translate { "ON" } else { "OFF" }),
+                            .child(if cfg.auto_translate { dc_intl::tr("ON") } else { dc_intl::tr("OFF") }),
                     ),
             );
         }
         let card = plugin_modal::shell("translate-modal", 400.)
             .child(plugin_modal::header(
-                "Translate",
+                dc_intl::tr("Translate"),
                 Some("Configure translation languages & auto-translate".into()),
                 cx.listener(|_, _, _, cx| {
                     close_modal();
@@ -651,7 +651,7 @@ impl Root {
             .child(body)
             .child(plugin_modal::footer(vec![plugin_modal::primary_button(
                 "tr-done",
-                if picking.is_some() { "Back" } else { "Done" },
+                if picking.is_some() { dc_intl::tr("Back") } else { dc_intl::tr("Done") },
                 cx.listener(move |_, _, _, cx| {
                     if picking.is_some() {
                         STATE.with(|c| c.borrow_mut().picking_field = None);

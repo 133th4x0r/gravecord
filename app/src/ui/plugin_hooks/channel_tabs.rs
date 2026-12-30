@@ -531,7 +531,7 @@ fn channel_label(root: &Root, guild_id: Option<Id>, channel_id: Id) -> String {
         return channel
             .map(|channel| channel.name.clone())
             .or_else(|| thread().map(|thread| thread.name.clone()))
-            .unwrap_or_else(|| "Channel".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Channel").to_owned());
     }
     if let Some(dm) = root
         .stores
@@ -540,15 +540,15 @@ fn channel_label(root: &Root, guild_id: Option<Id>, channel_id: Id) -> String {
         .find(|d| d.id == channel_id)
     {
         if dm.kind == 3 {
-            return dm.name.clone().unwrap_or_else(|| "Group DM".to_owned());
+            return dm.name.clone().unwrap_or_else(|| dc_intl::tr("Group DM").to_owned());
         }
         return root
             .stores
             .dm_recipient(dm)
-            .map_or("Direct Message", |user| user.display_name())
+            .map_or(dc_intl::tr("Direct Message"), |user| user.display_name())
             .to_owned();
     }
-    "Channel".to_owned()
+    dc_intl::tr("Channel").to_owned()
 }
 
 /// A tab's picture: the server's icon or its letters, the person's avatar or the group's icon, and a glyph while
@@ -740,7 +740,7 @@ impl Root {
                     dc_intl::t(if tab.pinned { "LvKSA8" } else { "Aiucjd" }),
                 )),
                 Entry::Row(
-                    Row::new(Act::PluginTabCompact, "Compact")
+                    Row::new(Act::PluginTabCompact, dc_intl::tr("Compact"))
                         .check(tab.compact)
                         // A pinned tab that is an icon has no wider form.
                         .disabled(tab.pinned && cfg.pinned_as_icons),

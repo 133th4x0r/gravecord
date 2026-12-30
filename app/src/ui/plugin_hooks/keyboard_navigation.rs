@@ -134,7 +134,7 @@ impl Root {
                 },
                 NavOption {
                     id: "open-quick-switcher".into(),
-                    label: "Open Quick Switcher".into(),
+                    label: dc_intl::tr("Open Quick Switcher").into(),
                     action: PaletteAction::OpenQuickSwitcher,
                 },
                 NavOption {
@@ -159,7 +159,7 @@ impl Root {
                 },
                 NavOption {
                     id: "toggle-deafen".into(),
-                    label: "Toggle Deafen".into(),
+                    label: dc_intl::tr("Toggle Deafen").into(),
                     action: PaletteAction::ToggleDeafen,
                 },
                 NavOption {
@@ -174,7 +174,7 @@ impl Root {
                 },
                 NavOption {
                     id: "copy-debug-info".into(),
-                    label: "Copy Client Info".into(),
+                    label: dc_intl::tr("Copy Client Info").into(),
                     action: PaletteAction::CopyDebugInfo,
                 },
             ],

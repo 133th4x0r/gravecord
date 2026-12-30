@@ -289,7 +289,7 @@ impl Root {
             .children(
                 community
                     .presence
-                    .map(|n| count("--icon-feedback-positive", format!("{} Online", grouped(n)))),
+                    .map(|n| count("--icon-feedback-positive", dc_intl::msg!("LC+S+m", membersOnline = grouped(n)))),
             )
             .children(community.members.map(|n| {
                 count(
@@ -297,7 +297,7 @@ impl Root {
                     format!(
                         "{} {}",
                         grouped(n),
-                        if n == 1 { "Member" } else { "Members" }
+                        if n == 1 { dc_intl::tr("Member") } else { dc_intl::tr("Members") }
                     ),
                 )
             }));

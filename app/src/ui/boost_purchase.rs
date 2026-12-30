@@ -594,7 +594,7 @@ impl Root {
             .stores
             .guild(modal_state.guild)
             .map(|g| g.name.clone())
-            .unwrap_or_else(|| "this server".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("this server").to_owned());
         let valid_sources = self.valid_boost_sources();
         let selected_source = modal_state
             .selected_source_id
@@ -683,7 +683,7 @@ impl Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Server Boosts"),
+                            .child(dc_intl::t("hjvcLO")),
                     )
                     .child(
                         div()
@@ -787,7 +787,7 @@ impl Root {
                                 .justify_between()
                                 .text_size(px(13.))
                                 .text_color(color("--text-muted"))
-                                .child("Tax")
+                                .child(dc_intl::tr("Tax"))
                                 .child(premium::format_minor(tax, cur)),
                         )
                     })
@@ -800,7 +800,7 @@ impl Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Total")
+                            .child(dc_intl::tr("Total"))
                             .child(if modal_state.preview_loading {
                                 "...".to_owned()
                             } else {
@@ -846,7 +846,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-link"))
                             .hover(|s| s.underline())
-                            .child("Add Payment Method")
+                            .child(dc_intl::t("QiGOak"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_billing_browser_handoff(
                                     "/billing/payment-sources/create",
@@ -873,13 +873,13 @@ impl Root {
         Some(modal::render_over_layers(
             modal::Spec {
                 id: "boost-purchase-modal",
-                title: SharedString::from("Purchase Server Boosts"),
+                title: SharedString::from(dc_intl::tr("Purchase Server Boosts")),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     modal::button(
                         "boost-purchase-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |this, _, cx| {
                             this.close_boost_purchase();

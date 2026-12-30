@@ -887,7 +887,8 @@ impl Root {
             } else {
                 "clips_voice_on"
             },
-            tip: dc_intl::tr(if muted { "Unmute" } else { "Mute" }),
+            // The sound of a video, not a microphone.
+            tip: if muted { dc_intl::t("NHJxcg") } else { dc_intl::tr("Mute") },
         };
         let button = self.youtube_icon(row, button, |this, _, cx| this.youtube_mute(cx), cx);
         div()

@@ -180,7 +180,7 @@ impl Root {
                     .text_size(px(16.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Format"),
+                    .child(dc_intl::tr("Format")),
             )
             .child(grid)
             .child(
@@ -214,7 +214,7 @@ impl Root {
                 buttons: vec![
                     button(
                         "send-timestamps-copy",
-                        "Copy",
+                        dc_intl::tr("Copy"),
                         Tone::Secondary,
                         move |this, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));

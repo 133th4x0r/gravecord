@@ -149,13 +149,16 @@ impl Stats {
 /// `formatDuration`.
 pub(super) fn format_duration(seconds: u64) -> String {
     let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    let part = |key: &str, unit: &str, count: u64| dc_intl::format(key, &[(unit, dc_intl::Arg::Num(count as f64))]);
+    let mut parts = Vec::with_capacity(3);
     if h > 0 {
-        format!("{h}h {m}m {s}s")
-    } else if m > 0 {
-        format!("{m}m {s}s")
-    } else {
-        format!("{s}s")
+        parts.push(part("rhY1Rs", "hours", h));
     }
+    if h > 0 || m > 0 {
+        parts.push(part("XIGt+W", "minutes", m));
+    }
+    parts.push(part("pyvjRp", "seconds", s));
+    parts.join(" ")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -644,14 +644,14 @@ fn match_rank(name: &str, query: &str) -> Option<u8> {
 /// `Nu` in module 822123.
 fn category_label(category: &str) -> &'static str {
     match category {
-        "people" => "People",
-        "nature" => "Nature",
-        "food" => "Food",
-        "activity" => "Activities",
-        "travel" => "Travel",
-        "objects" => "Objects",
-        "symbols" => "Symbols",
-        "flags" => "Flags",
+        "people" => dc_intl::t("GX594D"),
+        "nature" => dc_intl::t("egIBDH"),
+        "food" => dc_intl::tr("Food"),
+        "activity" => dc_intl::t("O783tR"),
+        "travel" => dc_intl::tr("Travel"),
+        "objects" => dc_intl::tr("Objects"),
+        "symbols" => dc_intl::tr("Symbols"),
+        "flags" => dc_intl::t("vvaizu"),
         _ => "",
     }
 }
@@ -1126,7 +1126,7 @@ impl Root {
                 sections.push(Section {
                     availability: Default::default(),
                     key: "top_guild_emoji".to_owned(),
-                    label: format!("Top Emoji in {name}"),
+                    label: dc_intl::msg!("W6Wi1X", guildName = name),
                     icon: SectionIcon::Category("top_guild_emoji"),
                     items,
                 });
@@ -1197,7 +1197,7 @@ impl Root {
                 sections.push(Section {
                     availability: Default::default(),
                     key: (*category).to_owned(),
-                    label: dc_intl::tr(category_label(category)).to_owned(),
+                    label: category_label(category).to_owned(),
                     icon: SectionIcon::Category(category),
                     items,
                 });
@@ -2828,7 +2828,7 @@ impl Root {
             .iter()
             .map(|&(id, label, which)| tab(id, label, which))
             .collect();
-        tabs.push(tab("picker-tab-stickers", "Stickers", Tab::Stickers));
+        tabs.push(tab("picker-tab-stickers", dc_intl::tr("Stickers"), Tab::Stickers));
         if super::plugin_hooks::more_stickers::on() {
             tabs.push(tab(
                 "picker-tab-more-stickers",
@@ -2836,7 +2836,7 @@ impl Root {
                 Tab::MoreStickers,
             ));
         }
-        tabs.push(tab("picker-tab-emoji", "Emoji", Tab::Emoji));
+        tabs.push(tab("picker-tab-emoji", dc_intl::t("XBkDoA"), Tab::Emoji));
         let show_sort = matches!(picker.target, Target::Composer | Target::Reaction { .. })
             && current == Tab::Emoji
             && !viewing_packs;
@@ -3081,13 +3081,13 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(600.))
-                                .child("Add emoji confetti"),
+                                .child(dc_intl::tr("Add emoji confetti")),
                         )
                         .child(
                             div()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
-                                .child("This will play when your friend opens their gift"),
+                                .child(dc_intl::tr("This will play when your friend opens their gift")),
                         ),
                 )
                 .child(
@@ -3751,9 +3751,7 @@ impl Root {
             title: dc_intl::tr("Oh no!").into(),
             subtitle: Some(
                 div()
-                    .child(format!(
-                        "You cannot have more than {FAVORITES_MAX} favorites."
-                    ))
+                    .child(dc_intl::msg!("JaIyFi", count = FAVORITES_MAX))
                     .into_any_element(),
             ),
             body: None,

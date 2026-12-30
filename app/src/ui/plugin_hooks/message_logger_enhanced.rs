@@ -1175,7 +1175,7 @@ impl Root {
                     .flex()
                     .border_b_1()
                     .border_color(color("--border-subtle"))
-                    .child(tab_item(Status::Deleted, "Deleted", cx))
+                    .child(tab_item(Status::Deleted, dc_intl::tr("Deleted"), cx))
                     .child(tab_item(Status::Edited, "Edited", cx))
                     .child(tab_item(Status::GhostPinged, "Ghost Pinged", cx)),
             )
@@ -1204,7 +1204,7 @@ impl Root {
                     }),
             );
         let tab_name = match tab {
-            Status::Deleted => "Deleted",
+            Status::Deleted => dc_intl::tr("Deleted"),
             Status::Edited => "Edited",
             Status::GhostPinged => "Ghost Pinged",
         };
@@ -1236,8 +1236,8 @@ impl Root {
             // `NoResults`.
             let (next, last) = match tab {
                 Status::Deleted => ("Edited", "Ghost Pinged"),
-                Status::Edited => ("Ghost Pinged", "Deleted"),
-                Status::GhostPinged => ("Deleted", "Edited"),
+                Status::Edited => ("Ghost Pinged", dc_intl::tr("Deleted")),
+                Status::GhostPinged => (dc_intl::tr("Deleted"), "Edited"),
             };
             content = content
                 .items_center()
@@ -1254,7 +1254,7 @@ impl Root {
             if visible.len() < status_total && visible.len() >= settings.at_once {
                 content = content.child(div().mt(px(16.)).child(small_button(
                     "mle-load-more",
-                    "Load More",
+                    dc_intl::tr("Load More"),
                     Tone::Primary,
                     cx,
                     |_, _, cx| {
@@ -1367,7 +1367,7 @@ impl Root {
                         .into_any_element(),
                 ),
                 buttons: vec![
-                    modal::button("mle-clear-cancel", "Cancel", Tone::Secondary, |_, _, cx| {
+                    modal::button("mle-clear-cancel", dc_intl::tr("Cancel"), Tone::Secondary, |_, _, cx| {
                         KEPT.with(|kept| {
                             if let Some(view) = kept.borrow_mut().view.as_mut() {
                                 view.confirm = None;
@@ -1377,7 +1377,7 @@ impl Root {
                     }),
                     modal::button(
                         "mle-clear-yes",
-                        "Clear",
+                        dc_intl::tr("Clear"),
                         Tone::Critical,
                         move |this, _, cx| {
                             match which {
@@ -1439,20 +1439,20 @@ impl Root {
                 "Copy Content",
                 MenuRun::Copy(text("content")),
             ),
-            ("mle-menu-user", "Copy User ID", MenuRun::Copy(author)),
+            ("mle-menu-user", dc_intl::tr("Copy User ID"), MenuRun::Copy(author)),
             (
                 "mle-menu-message",
-                "Copy Message ID",
+                dc_intl::tr("Copy Message ID"),
                 MenuRun::Copy(text("id")),
             ),
             (
                 "mle-menu-channel",
-                "Copy Channel ID",
+                dc_intl::tr("Copy Channel ID"),
                 MenuRun::Copy(channel),
             ),
         ];
         if let Some(guild) = guild {
-            rows.push(("mle-menu-guild", "Copy Server ID", MenuRun::Copy(guild)));
+            rows.push(("mle-menu-guild", dc_intl::tr("Copy Server ID"), MenuRun::Copy(guild)));
         }
         rows.push(("mle-menu-delete", "Delete Log", MenuRun::Delete));
         let mut menu = div()
@@ -1635,7 +1635,7 @@ impl Root {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select".into()),
+            prompt: Some(dc_intl::tr("Select").into()),
         };
         let picked = super::super::native_dialog::open_paths(
             options,
@@ -1724,7 +1724,7 @@ impl Root {
                             } else {
                                 "mle-browse-logs"
                             },
-                            "Browse",
+                            dc_intl::tr("Browse"),
                             Tone::Primary,
                             cx,
                             move |this, _, cx| this.message_logger_enhanced_choose_dir(key, cx),
@@ -1822,7 +1822,7 @@ impl Root {
                         )
                         .child(small_button(
                             "mle-clear-logs-cancel",
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             Tone::Secondary,
                             cx,
                             |_, _, cx| {
@@ -1832,7 +1832,7 @@ impl Root {
                         ))
                         .child(small_button(
                             "mle-clear-logs-yes",
-                            "Clear",
+                            dc_intl::tr("Clear"),
                             Tone::Critical,
                             cx,
                             |this, _, cx| {
@@ -2155,9 +2155,9 @@ enum MenuKind {
 impl MenuKind {
     fn name(self) -> &'static str {
         match self {
-            MenuKind::Server => "Server",
-            MenuKind::User => "User",
-            MenuKind::Channel => "Channel",
+            MenuKind::Server => dc_intl::t("5qyruI"),
+            MenuKind::User => dc_intl::tr("User"),
+            MenuKind::Channel => dc_intl::tr("Channel"),
         }
     }
 }

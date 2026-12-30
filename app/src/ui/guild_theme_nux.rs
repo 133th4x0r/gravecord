@@ -59,7 +59,7 @@ impl Root {
             .stores
             .guild(guild_id)
             .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Server".to_owned());
+            .unwrap_or_else(|| dc_intl::t("5qyruI").to_owned());
         let saved_personal = crate::storage::get(STORAGE_KEY)
             .and_then(|v| v.as_str().map(|s| s == "personal"))
             .unwrap_or(false);

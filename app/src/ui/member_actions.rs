@@ -30,14 +30,7 @@ pub(super) fn role_key(guild: Id, user: Id) -> String {
 const REASON_LIMIT: usize = 512;
 
 /// Module 797472 `R`: the durations of Timeout, in seconds.
-pub(super) const TIMEOUTS: [(i64, &str); 6] = [
-    (60, "60 secs"),
-    (300, "5 mins"),
-    (600, "10 mins"),
-    (3600, "1 hour"),
-    (86400, "1 day"),
-    (604800, "1 week"),
-];
+pub(super) const TIMEOUTS: [i64; 6] = [60, 300, 600, 3600, 86400, 604800];
 
 /// Module 333179 `j()`: how much of a banned person's history goes, in seconds.
 pub(super) const DELETE_HISTORY: [(i64, &str); 7] = [
@@ -334,8 +327,8 @@ impl Root {
                 input.set_max_height(px(rows * 21.));
             }
             if kind == Kind::Timeout {
-                input.set_placeholder(
-                    dc_intl::tr("Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.").to_owned(),
+                input.set_placeholder_message(
+                    "Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.",
                 );
             }
             input
@@ -529,7 +522,7 @@ impl Root {
                 )
             }
             Kind::Timeout => {
-                let seconds = TIMEOUTS[dialog.option.unwrap_or(0)].0;
+                let seconds = TIMEOUTS[dialog.option.unwrap_or(0)];
                 let until = (chrono::Utc::now() + chrono::Duration::seconds(seconds))
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 timeout_request(
@@ -1018,7 +1011,7 @@ impl Root {
                             .child(segments(
                                 TIMEOUTS
                                     .iter()
-                                    .map(|entry| match entry.0 {
+                                    .map(|seconds| match *seconds {
                                         60 => dc_intl::format(
                                             "4zv/jq",
                                             &[("secs", dc_intl::Arg::Num(60.))],
@@ -1033,8 +1026,7 @@ impl Root {
                                         ),
                                         3600 => dc_intl::t("GA/d4I").to_owned(),
                                         86400 => dc_intl::t("W0+LsV").to_owned(),
-                                        604800 => dc_intl::t("Lmq+rj").to_owned(),
-                                        _ => dc_intl::tr(entry.1).to_owned(),
+                                        _ => dc_intl::t("Lmq+rj").to_owned(),
                                     })
                                     .collect(),
                                 dialog.option,
@@ -1299,7 +1291,7 @@ mod tests {
     #[test]
     fn the_durations_and_history_match_the_modules() {
         assert_eq!(
-            TIMEOUTS.map(|entry| entry.0),
+            TIMEOUTS,
             [60, 300, 600, 3600, 86400, 604800]
         );
         assert_eq!(DELETE_HISTORY[1].0, 3600);

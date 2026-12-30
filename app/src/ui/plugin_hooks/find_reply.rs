@@ -230,7 +230,7 @@ impl Root {
                                 .cursor_pointer()
                                 .text_size(px(12.))
                                 .text_color(color("--text-default"))
-                                .child("Next")
+                                .child(dc_intl::t("PDTjLN"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.step_reply_navigator(1, cx);
                                 })),
@@ -245,7 +245,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .text_color(color("--white"))
                                 .cursor_pointer()
-                                .child("Jump")
+                                .child(dc_intl::tr("Jump"))
                                 .on_click(self.on_row(cx, move |this, _, _, cx| {
                                     this.jump_to_message_id(channel_id, current_msg, true, None);
                                     cx.notify();
@@ -261,7 +261,7 @@ impl Root {
                                 .hover(|s| s.bg(color("--background-mod-subtle")))
                                 .text_size(px(12.))
                                 .text_color(color("--text-muted"))
-                                .child("Close")
+                                .child(dc_intl::tr("Close"))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     close();
                                     cx.notify();

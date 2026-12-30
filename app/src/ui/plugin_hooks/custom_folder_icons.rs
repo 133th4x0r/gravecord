@@ -292,7 +292,7 @@ impl Root {
                                         .child(url_ed),
                                 )
                                 .child(
-                                    super::action_chip("cfi-browse", "Browse", false, false)
+                                    super::action_chip("cfi-browse", dc_intl::tr("Browse"), false, false)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.pick_custom_folder_icon_file(cx);
                                         })),
@@ -350,7 +350,7 @@ impl Root {
                 .child(plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "cfi-clear",
-                        "Remove Icon",
+                        dc_intl::tr("Remove Icon"),
                         cx.listener(move |_, _, _, cx| {
                             CACHE.with(|cell| {
                                 let mut st = cell.borrow_mut();
@@ -364,7 +364,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "cfi-save",
-                        "Save",
+                        dc_intl::tr("Save"),
                         cx.listener(|this, _, _, cx| {
                             this.save_custom_folder_icon_modal(cx);
                         }),

@@ -632,7 +632,7 @@ impl Root {
                     });
                 }
             } else {
-                let err = body["error"].as_str().unwrap_or("Unknown error");
+                let err = body["error"].as_str().unwrap_or(dc_intl::tr("Unknown error"));
                 self.put_app_toast(format!("Upload failed: {err}"), false, cx);
             }
             cx.spawn(async move |this, cx| {
@@ -709,7 +709,7 @@ impl Root {
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
                                 .child(if prog.status.is_empty() {
-                                    "Uploading...".to_owned()
+                                    dc_intl::tr("Uploading...").to_owned()
                                 } else {
                                     prog.status.clone()
                                 }),
@@ -728,7 +728,7 @@ impl Root {
                                 )
                                 .when(prog.can_cancel, |d| {
                                     d.child(
-                                        action_chip("fu-cancel-btn", "Cancel", false, false)
+                                        action_chip("fu-cancel-btn", dc_intl::tr("Cancel"), false, false)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(bid) = batch_opt {
                                                     let _ = this.requests.send(
@@ -829,7 +829,7 @@ impl Root {
             .child(
                 action_chip(
                     SharedString::from(format!("fu-tog-{key}")),
-                    if checked { "On" } else { "Off" },
+                    if checked { dc_intl::tr("On") } else { dc_intl::t("nrUzFL") },
                     checked,
                     false,
                 )
@@ -1018,7 +1018,7 @@ impl Root {
                 ));
                 svc_fields.push(self.labeled_input(
                     "s3Region",
-                    "Region",
+                    dc_intl::tr("Region"),
                     cfg.s3_region.clone(),
                     "auto",
                     false,
@@ -1234,7 +1234,7 @@ impl Root {
                 ));
                 svc_fields.push(self.labeled_input(
                     "webdavUsername",
-                    "Username",
+                    dc_intl::tr("Username"),
                     cfg.webdav_username.clone(),
                     "",
                     false,
@@ -1530,7 +1530,7 @@ impl Root {
                                     .child("Fallback Order"),
                             )
                             .child(
-                                action_chip("fu-fb-reset", "Reset to default", false, false)
+                                action_chip("fu-fb-reset", dc_intl::tr("Reset to default"), false, false)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         let def = FALLBACK_SERVICE_ORDER
                                             .iter()

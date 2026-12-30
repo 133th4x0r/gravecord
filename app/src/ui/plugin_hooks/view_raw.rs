@@ -223,7 +223,7 @@ impl Root {
         }
         buttons.push(modal::button(
             "view-raw-close",
-            "Close",
+            dc_intl::tr("Close"),
             Tone::Primary,
             |_, _, cx| {
                 close();

@@ -468,7 +468,7 @@ impl Root {
             .stores
             .guild(guild)
             .map(|g| g.name.as_str())
-            .unwrap_or("Server");
+            .unwrap_or(dc_intl::t("5qyruI"));
         let join_label = dc_intl::format("uHN7ny", &[("guild", dc_intl::Arg::Str(name.into()))]);
         let submitting = self
             .lurker_popout

@@ -3289,7 +3289,7 @@ fn lab_stat_block(cp: &CheckpointState) -> AnyElement {
                         .line_height(px(24.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgba(0x000000ff))
-                        .child(cp_fmt("fOGKA4", &[("percent", &p.to_string())]).to_uppercase()),
+                        .child(dc_intl::uppercase(&cp_fmt("fOGKA4", &[("percent", &p.to_string())]))),
                 )
         }))
         .child(
@@ -3319,7 +3319,7 @@ fn lab_stat_block(cp: &CheckpointState) -> AnyElement {
                                 .text_size(px(14.))
                                 .line_height(px(14.))
                                 .font_weight(FontWeight::EXTRA_BOLD)
-                                .child(cp_str(label).to_uppercase()),
+                                .child(dc_intl::uppercase(cp_str(label))),
                         ),
                 ),
         )
@@ -3430,7 +3430,7 @@ fn stat_label(icon_name: &str, text: &str, primary: u32) -> gpui::Div {
                 .text_size(px(20.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .child(text.to_uppercase()),
+                .child(dc_intl::uppercase(text)),
         )
 }
 
@@ -3476,7 +3476,7 @@ fn percent_tag(text: &str, primary: u32) -> gpui::Div {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgba(0x000000ff))
                 .whitespace_nowrap()
-                .child(text.to_uppercase()),
+                .child(dc_intl::uppercase(text)),
         )
 }
 
@@ -3688,7 +3688,7 @@ fn display_title(text: &str, viewport_w: f32, primary: u32) -> gpui::Div {
         .line_height(px(size))
         .font_weight(FontWeight::BOLD)
         .text_color(rgba(primary))
-        .child(text.to_uppercase())
+        .child(dc_intl::uppercase(text))
 }
 
 /// Corner bracket frame used on Share card previews (`34494.css` `.frame`, inset `-2px`).
@@ -6375,7 +6375,7 @@ impl Root {
                         .line_height(px(14.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(black)
-                        .child(cp_str("CdU/PF").to_uppercase()),
+                        .child(dc_intl::uppercase(cp_str("CdU/PF"))),
                 )
         });
 
@@ -6733,7 +6733,7 @@ impl Root {
                             .text_size(px(16.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(black)
-                            .child(cp_str("CdU/PF").to_uppercase()),
+                            .child(dc_intl::uppercase(cp_str("CdU/PF"))),
                     ),
             )
             .into_any_element()
@@ -7282,7 +7282,7 @@ impl Root {
                         .font_family(super::ui_code_font())
                         .text_size(px(18.))
                         .line_height(px(24.))
-                        .child(cp_str("i4jeWR").to_uppercase()),
+                        .child(dc_intl::uppercase(cp_str("i4jeWR"))),
                 )
                 .child(icon("arrow_large_right", 20., rgba(primary)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -7331,7 +7331,7 @@ impl Root {
                                 .font_family(super::ui_code_font())
                                 .text_size(px(18.))
                                 .line_height(px(24.))
-                                .child(cp_str("R3BPH+").to_uppercase()),
+                                .child(dc_intl::uppercase(cp_str("R3BPH+"))),
                         )
                         .child(trail)
                         .on_mouse_down(MouseButton::Left, advance_sound(cx))
@@ -7362,7 +7362,7 @@ impl Root {
                                     .text_size(px(18.))
                                     .line_height(px(24.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child(cp_str("RDE0Sc").to_uppercase()),
+                                    .child(dc_intl::uppercase(cp_str("RDE0Sc"))),
                             )
                             .child(icon("clips_share", 20., rgba(0x000000ff)))
                             .on_mouse_down(MouseButton::Left, advance_sound(cx))
@@ -7496,7 +7496,7 @@ impl Root {
                             .text_size(px(title_size))
                             .line_height(px(title_size))
                             .font_weight(FontWeight::BOLD)
-                            .child(cp_str("CdU/PF").to_uppercase()),
+                            .child(dc_intl::uppercase(cp_str("CdU/PF"))),
                     )
                     .child(
                         div()
@@ -7527,7 +7527,7 @@ impl Root {
                 .text_size(px(18.))
                 .line_height(px(24.))
                 .font_weight(FontWeight::NORMAL)
-                .child(cp_str("I0v0Qv").to_uppercase()),
+                .child(dc_intl::uppercase(cp_str("I0v0Qv"))),
         )
         .on_mouse_down(MouseButton::Left, advance_sound(cx))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -8856,7 +8856,7 @@ impl Root {
                 .children(TraitTab::PRIMARY.into_iter().map(|tab| {
                     let on = tab == active_tab;
                     finalize_tab(SharedString::from(format!("cp26-tab-{}", tab.kind_key())), on)
-                        .child(tab.label().to_uppercase())
+                        .child(dc_intl::uppercase(tab.label()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cp) = this.checkpoint_2026.as_mut() {
                             cp.active_finalize_tab = tab;
@@ -8871,7 +8871,7 @@ impl Root {
                 .child(
                     finalize_tab("cp26-tab-more", more_selected)
                     .gap(px(4.))
-                    .child(more_label.to_uppercase())
+                    .child(dc_intl::uppercase(more_label))
                     .child(icon(
                         "bot_chevron_small_right",
                         16.,
@@ -8923,7 +8923,7 @@ impl Root {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .child(tab.label().to_uppercase()),
+                                            .child(dc_intl::uppercase(tab.label())),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(cp) = this.checkpoint_2026.as_mut() {
@@ -9322,7 +9322,7 @@ impl Root {
                             .text_size(px(20.))
                             .line_height(px(20.))
                             .font_weight(FontWeight::EXTRA_BOLD)
-                            .child(cp_str("ir6nEQ").to_uppercase()),
+                            .child(dc_intl::uppercase(cp_str("ir6nEQ"))),
                     ),
             )
             .child(
@@ -9331,7 +9331,7 @@ impl Root {
                     .text_size(px(44.))
                     .line_height(px(44.))
                     .font_weight(FontWeight::BOLD)
-                    .child(cp_str("y4M1na").to_uppercase()),
+                    .child(dc_intl::uppercase(cp_str("y4M1na"))),
             );
 
         if cp.flow == CheckpointFlow::NoSharedData {
@@ -9617,7 +9617,7 @@ impl Root {
                     .text_size(px(18.))
                     .line_height(px(24.))
                     .font_weight(FontWeight::BOLD)
-                    .child(cp_str("I3ltXO").to_uppercase()),
+                    .child(dc_intl::uppercase(cp_str("I3ltXO"))),
             )
             .child(icon("shop_share", 20., rgba(0x000000ff)))
             .on_mouse_down(
@@ -9721,7 +9721,7 @@ impl Root {
                             .text_size(px(20.))
                             .line_height(px(20.))
                             .font_weight(FontWeight::EXTRA_BOLD)
-                            .child(cp_str("ir6nEQ").to_uppercase()),
+                            .child(dc_intl::uppercase(cp_str("ir6nEQ"))),
                     ),
             )
             .child(
@@ -9730,7 +9730,7 @@ impl Root {
                     .text_size(px(44.))
                     .line_height(px(44.))
                     .font_weight(FontWeight::BOLD)
-                    .child(cp_str("RDE0Sc").to_uppercase()),
+                    .child(dc_intl::uppercase(cp_str("RDE0Sc"))),
             );
 
         div()

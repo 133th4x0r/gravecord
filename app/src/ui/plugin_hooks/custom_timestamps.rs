@@ -162,10 +162,10 @@ impl Root {
         let fmts = formats();
         let now = dc_state::local_time::local_now();
         let samples = [
-            ("Today", now),
-            ("Yesterday", now - Duration::days(1)),
-            ("Last week", now - Duration::days(4)),
-            ("Older", now - Duration::days(31)),
+            (dc_intl::tr("Today"), now),
+            (dc_intl::tr("Yesterday"), now - Duration::days(1)),
+            (dc_intl::tr("Last week"), now - Duration::days(4)),
+            (dc_intl::tr("Older"), now - Duration::days(31)),
         ];
         let preview_rows: Vec<AnyElement> = samples
             .into_iter()

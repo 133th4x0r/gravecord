@@ -196,7 +196,7 @@ impl Root {
         Some(if self.record_voice_offered() {
             "Send Audio File as Voice Message"
         } else {
-            "Send Voice Message"
+            dc_intl::tr("Send Voice Message")
         })
     }
 
@@ -268,7 +268,7 @@ impl Root {
                         });
                         self.voice_messages_tick(cx);
                     }
-                    Err(_) => self.put_app_toast("Failed to start recording".to_owned(), false, cx),
+                    Err(_) => self.put_app_toast(dc_intl::tr("Failed to start recording").to_owned(), false, cx),
                 }
             }
         }
@@ -515,7 +515,7 @@ impl Root {
             )))
             .child(div().flex_1().min_w(px(0.)).flex().child(button(
                 "voice-messages-upload",
-                "Upload File",
+                dc_intl::tr("Upload File"),
                 cx,
             )))
             .child(div().flex_1())
@@ -628,19 +628,19 @@ impl Root {
                     .text_size(px(16.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Preview"),
+                    .child(dc_intl::tr("Preview")),
             )
             .child(preview)
             .children(warning)
             .into_any_element();
         let spec = modal::Spec {
             id: "voice-messages-dialog",
-            title: SharedString::from("Record Voice Message"),
+            title: SharedString::from(dc_intl::tr("Record Voice Message")),
             subtitle: None,
             body: Some(body),
             buttons: vec![modal::button(
                 "voice-messages-send",
-                "Send",
+                dc_intl::tr("Send"),
                 if has_blob && matches!(meta, Meta::Ready { .. }) {
                     modal::Tone::Primary
                 } else {

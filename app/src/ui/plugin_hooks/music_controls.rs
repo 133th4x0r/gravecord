@@ -97,11 +97,11 @@ pub(in crate::ui) fn translate_to_language() -> String {
 
 pub(in crate::ui) fn lyrics_conversion() -> String {
     if !on() {
-        return "None".to_owned();
+        return dc_intl::tr("None").to_owned();
     }
     let val = text("lyricsConversion");
     if val.is_empty() {
-        "None".to_owned()
+        dc_intl::tr("None").to_owned()
     } else {
         val
     }

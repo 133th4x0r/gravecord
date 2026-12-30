@@ -51,9 +51,9 @@ impl Mode {
     /// The button's name (`CaptionDefinition.name`).
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::None => "None",
+            Self::None => dc_intl::tr("None"),
             Self::Caption => "Caption",
-            Self::Bubble => "Bubble",
+            Self::Bubble => dc_intl::tr("Bubble"),
         }
     }
 }

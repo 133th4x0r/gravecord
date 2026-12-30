@@ -749,7 +749,7 @@ impl Root {
         match options.mode {
             Mode::Caption => {
                 controls = controls
-                    .child(label("Text"))
+                    .child(label(dc_intl::tr("Text")))
                     .child(div().mb(px(16.)).child(input(&text, cx)))
                     .child(slider(
                         self,
@@ -824,13 +824,13 @@ impl Root {
             buttons: vec![
                 modal::button(
                     "gifmaker-send",
-                    "Send",
+                    dc_intl::tr("Send"),
                     modal::Tone::Primary,
                     |this, _, cx| this.gif_maker_send(cx),
                 ),
                 modal::button(
                     "gifmaker-export",
-                    "Export",
+                    dc_intl::tr("Export"),
                     modal::Tone::Primary,
                     |this, _, cx| this.gif_maker_export(cx),
                 ),

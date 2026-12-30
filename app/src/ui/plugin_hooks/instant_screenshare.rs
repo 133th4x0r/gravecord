@@ -358,7 +358,7 @@ impl Root {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-brand"))
-                                    .child("Selected"),
+                                    .child(dc_intl::tr("Selected")),
                             )
                         })
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -402,7 +402,7 @@ impl Root {
                                         .text_size(px(11.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-brand"))
-                                        .child("Selected"),
+                                        .child(dc_intl::tr("Selected")),
                                 )
                             })
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -456,7 +456,7 @@ impl Root {
                             .text_size(px(13.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child(if loading { "Refreshing..." } else { "Refresh" })
+                            .child(if loading { "Refreshing..." } else { dc_intl::t("wzzjk9") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.refresh_instant_screenshare_sources(include_video, cx);
                             })),

@@ -3353,7 +3353,7 @@ impl Root {
                         if !this.overlay.locked {
                             this.overlay_toggle_lock(cx);
                         }
-                        this.open_settings_section(dc_intl::tr("Game Overlay"), cx);
+                        this.open_settings_section("Game Overlay", cx);
                     }))
             })
             .child(text);
@@ -3818,7 +3818,7 @@ fn others_pill(
         .line_height(px(16.))
         .font_weight(FontWeight(500.))
         .text_color(onyx("--text-default"))
-        .child(format!("+{count} others in voice"));
+        .child(format!("+{}", dc_intl::msg!("d90MfZ", count = count)));
     div()
         .flex()
         .items_center()

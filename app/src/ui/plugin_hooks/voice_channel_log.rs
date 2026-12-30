@@ -398,7 +398,7 @@ impl Root {
     ) -> AnyElement {
         let user = entry.user_id;
         let known = self.stores.users.get(&user);
-        let name = known.map_or_else(|| "Unknown".to_owned(), |user| user.display_name().to_owned());
+        let name = known.map_or_else(|| dc_intl::t("yWkgeO").to_owned(), |user| user.display_name().to_owned());
         let picture = guild
             .and_then(|guild| self.stores.members.get(guild, user)?.avatar_url(guild))
             .map(|url| (format!("vcl-avatar:{url}"), url))

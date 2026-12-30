@@ -462,7 +462,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "tz-save",
-                        "Save",
+                        dc_intl::tr("Save"),
                         cx.listener(move |_, _, _, cx| {
                             STATE.with(|cell| {
                                 let mut s = cell.borrow_mut();

@@ -767,7 +767,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(800.))
                                     .text_color(color("--text-strong"))
-                                    .child("NITRO ACTIVATED"),
+                                    .child(dc_intl::uppercase(dc_intl::t("QWljxE"))),
                             ),
                     ),
             )

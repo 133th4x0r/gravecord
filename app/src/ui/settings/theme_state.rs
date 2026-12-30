@@ -772,8 +772,8 @@ impl Root {
             .grid_cols(2)
             .gap(px(24.))
             .items_start()
-            .child(side(true, "Light Mode", cx))
-            .child(side(false, "Dark Mode", cx))
+            .child(side(true, dc_intl::tr("Light Mode"), cx))
+            .child(side(false, dc_intl::tr("Dark Mode"), cx))
             .into_any_element()
     }
 

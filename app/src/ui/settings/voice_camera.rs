@@ -698,7 +698,7 @@ impl Root {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(color("--text-subtle"))
-                        .child("Looking for more camera options? ")
+                        .child(crate::ui::message_text::split_message("aJYgRt", &[], "$link").0)
                         .child(
                             div()
                                 .id("camera-system-settings")
@@ -706,7 +706,7 @@ impl Root {
                                 .text_color(color("--text-link"))
                                 .hover(|style| style.underline())
                                 .on_click(|_, _, cx| cx.open_url("ms-settings:camera"))
-                                .child("Check out your system camera settings."),
+                                .child(crate::ui::message_text::split_message("aJYgRt", &[], "$link").1),
                         ),
                 )
             })

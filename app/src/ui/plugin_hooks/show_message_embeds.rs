@@ -41,7 +41,7 @@ pub(in crate::ui) fn menu_action(message: &Message) -> Option<(&'static str, Men
     if missing_any {
         Some(("Show Embed", MenuAction::Show))
     } else if !message.embeds.is_empty() {
-        Some(("Remove Embed", MenuAction::Remove))
+        Some((dc_intl::tr("Remove Embed"), MenuAction::Remove))
     } else {
         None
     }

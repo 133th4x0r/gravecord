@@ -295,7 +295,7 @@ pub(in crate::ui) fn promo_countdown_label(remaining_secs: u64) -> String {
         if !formatted.trim().is_empty() {
             return formatted;
         }
-        return format!("{days} days left");
+        return dc_intl::msg!("Io7ozn", days = days);
     }
     let h = remaining_secs / 3600;
     let m = (remaining_secs % 3600) / 60;

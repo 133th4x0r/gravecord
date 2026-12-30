@@ -62,7 +62,7 @@ pub(in crate::ui) fn group_label(stores: &Stores, channel: &PrivateChannel) -> S
         })
         .collect();
     if names.is_empty() {
-        "Unnamed".to_owned()
+        dc_intl::tr("Unnamed").to_owned()
     } else {
         names.join(", ")
     }

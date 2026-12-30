@@ -127,7 +127,7 @@ impl Root {
         };
         let ok = body["ok"].as_bool().unwrap_or(false);
         if !ok {
-            self.plugin_notice("Failed to find messages.".to_owned(), "OK".to_owned(), cx);
+            self.plugin_notice("Failed to find messages.".to_owned(), dc_intl::tr("OK").to_owned(), cx);
             return true;
         }
         if let Some(message_id) = extract_last_message_id(&body["body"], user_id) {
@@ -137,7 +137,7 @@ impl Root {
         } else {
             self.plugin_notice(
                 "Couldn't find any recent messages from this user.".to_owned(),
-                "OK".to_owned(),
+                dc_intl::tr("OK").to_owned(),
                 cx,
             );
         }

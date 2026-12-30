@@ -130,7 +130,7 @@ impl Root {
             .stores
             .guild(guild_id)
             .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Server".to_owned());
+            .unwrap_or_else(|| dc_intl::t("5qyruI").to_owned());
         self.server_subscriptions_page = Some(ServerSubscriptionsPage {
             guild_id,
             server_name,
@@ -166,7 +166,7 @@ impl Root {
                     .iter()
                     .filter_map(|item| {
                         let id = item["id"].as_str()?.to_owned();
-                        let name = item["name"].as_str().unwrap_or("Tier").to_owned();
+                        let name = item["name"].as_str().unwrap_or(dc_intl::tr("Tier")).to_owned();
                         let description = item["description"].as_str().unwrap_or("").to_owned();
                         let cents = item["price_tier"].as_u64().unwrap_or(499);
                         let price_label = format!("${:.2}/mo", cents as f64 / 100.);

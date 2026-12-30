@@ -3420,7 +3420,7 @@ impl Root {
                     .text_color(color("--text-link"))
                     .hover(|style| style.underline())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.follow_link(DEVICES_HELP, "Learn More", cx);
+                        this.follow_link(DEVICES_HELP, dc_intl::t("PuB1W7"), cx);
                     }))
                     .child(dc_intl::tr("Learn More")),
             )

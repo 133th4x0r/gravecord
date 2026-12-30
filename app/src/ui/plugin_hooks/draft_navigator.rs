@@ -337,7 +337,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("draft-jump-{target_channel}")),
-                            "Jump",
+                            dc_intl::tr("Jump"),
                             true,
                             !available,
                         )
@@ -412,7 +412,7 @@ impl Root {
                 body: Some(body.into_any_element()),
                 buttons: vec![modal::button(
                     "draft-nav-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     Tone::Secondary,
                     |_, _, cx| {
                         close();

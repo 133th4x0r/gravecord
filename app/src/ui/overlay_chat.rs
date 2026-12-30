@@ -867,7 +867,7 @@ impl Root {
                 let mut editor = Editor::new(style, cx);
                 editor.set_keeps_text(true);
                 editor.set_scrolling_single_line();
-                editor.set_placeholder(dc_intl::t("UyA6ST").to_owned());
+                editor.set_placeholder_key("UyA6ST");
                 editor
             });
             let sub = cx.subscribe(&editor, |this, ed, event: &EditorEvent, cx| match event {
@@ -1076,7 +1076,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(onyx("--text-muted"))
-                                .child(dc_intl::t("0lvb9O").to_uppercase()),
+                                .child(dc_intl::uppercase(dc_intl::t("0lvb9O"))),
                         )
                         .children(
                             active_now
@@ -1098,7 +1098,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(onyx("--text-muted"))
-                                .child(dc_intl::t("lnk2NQ").to_uppercase()),
+                                .child(dc_intl::uppercase(dc_intl::t("lnk2NQ"))),
                         )
                         .children(
                             recent

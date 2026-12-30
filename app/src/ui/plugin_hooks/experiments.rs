@@ -191,7 +191,7 @@ impl Root {
                         assigned.unwrap_or(dc_state::experiments::NOT_ELIGIBLE)
                     ),
                     assigned.is_some(),
-                    assigned.map_or("None".to_owned(), |bucket| {
+                    assigned.map_or(dc_intl::tr("None").to_owned(), |bucket| {
                         format!("{{\"bucket\": {bucket}}}")
                     }),
                 )
@@ -204,7 +204,7 @@ impl Root {
                         format!("Currently assigned to variant {variant}")
                     }),
                     assigned.is_some(),
-                    assigned.map_or("None".to_owned(), |variant| {
+                    assigned.map_or(dc_intl::tr("None").to_owned(), |variant| {
                         format!("{{\"variantId\": {variant}}}")
                     }),
                 )
@@ -215,7 +215,7 @@ impl Root {
                     "Bucket Override",
                     format!("Current Assignments: {}", guild_summary(&buckets)),
                     self.stores.guild_experiments.loaded(name),
-                    "None".to_owned(),
+                    dc_intl::tr("None").to_owned(),
                 )
             }
             (System::Apex, Kind::Guild) => (
@@ -228,7 +228,7 @@ impl Root {
                     ])
                 ),
                 false,
-                "None".to_owned(),
+                dc_intl::tr("None").to_owned(),
             ),
         }
     }
@@ -290,7 +290,7 @@ impl Root {
                     .text_size(px(14.))
                     .text_color(color("--text-muted"))
                     .child(match definition.kind {
-                        Kind::User => "User",
+                        Kind::User => dc_intl::tr("User"),
                         Kind::Guild => "Guild",
                     }),
             );
@@ -424,11 +424,11 @@ impl Root {
             row.child(debug_title("Server Descriptor"))
                 .child(mono(descriptor))
                 .child(debug_title("Override Descriptor"))
-                .child(mono(overridden.map_or("None".to_owned(), |bucket| {
+                .child(mono(overridden.map_or(dc_intl::tr("None").to_owned(), |bucket| {
                     format!("{{\"bucket\": {bucket}, \"override\": true}}")
                 })))
                 .child(debug_title("Recent Exposures"))
-                .child(mono("None".to_owned()))
+                .child(mono(dc_intl::tr("None").to_owned()))
         } else {
             row.child(
                 div().mt(px(8.)).child(

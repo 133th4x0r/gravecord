@@ -186,7 +186,7 @@ fn format_drift_badge(phase: &SyncPhase, last_drift_ms: Option<i64>) -> (String,
         SyncPhase::HostPaused { offline: false, .. } => {
             ("Host paused".to_owned(), BadgeTone::Warning)
         }
-        SyncPhase::UserDiverged { .. } => ("Paused".to_owned(), BadgeTone::Warning),
+        SyncPhase::UserDiverged { .. } => (dc_intl::tr("Paused").to_owned(), BadgeTone::Warning),
         SyncPhase::Drifted { drift_ms } => {
             let secs = (*drift_ms as f64 / 1000.0).round() as i64;
             let text = if secs >= 0 {

@@ -305,18 +305,18 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "clips-delete-modal",
-                title: "Delete this clip?".into(),
+                title: dc_intl::tr("Delete this clip?").into(),
                 subtitle: Some(
                     div()
-                        .child("Deleting a clip cannot be undone. Would you like to delete this clip in Discord & remove the file from your computer?")
+                        .child(dc_intl::tr("Deleting a clip cannot be undone. Would you like to delete this clip in Discord & remove the file from your computer?"))
                         .into_any_element(),
                 ),
                 body: None,
                 buttons: vec![
-                    modal::button("clips-delete-cancel", "Cancel", Tone::Secondary, |this, _, _| {
+                    modal::button("clips-delete-cancel", dc_intl::tr("Cancel"), Tone::Secondary, |this, _, _| {
                         this.clips.engine.ui.confirm_delete = None;
                     }),
-                    modal::button("clips-delete-confirm", "Delete", Tone::Critical, |this, _, cx| {
+                    modal::button("clips-delete-confirm", dc_intl::t("oyYWHE"), Tone::Critical, |this, _, cx| {
                         this.clips_delete_confirmed(cx);
                     }),
                 ],
@@ -529,7 +529,7 @@ impl Root {
             .line_height(px(16.))
             .font_weight(FontWeight(600.))
             .text_color(color("--text-muted"))
-            .child("Export");
+            .child(dc_intl::tr("Export"));
         let card = div()
             .id("clips-menu")
             .occlude()
@@ -552,7 +552,7 @@ impl Root {
                     .flex_col()
                     .child(group)
                     .child(
-                        row("clips-menu-video", "Video File", "clips_download")
+                        row("clips-menu-video", dc_intl::tr("Video File"), "clips_download")
                             .on_click(cx.listener(|this, _, _, cx| this.clips_export(cx))),
                     )
                     .child(

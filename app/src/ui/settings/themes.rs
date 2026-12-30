@@ -406,9 +406,9 @@ impl ThemesTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Local => "Installed",
-            Self::Store => "Store",
-            Self::Online => "Links",
+            Self::Local => dc_intl::tr("Installed"),
+            Self::Store => dc_intl::tr("Store"),
+            Self::Online => dc_intl::tr("Links"),
             Self::QuickCss => "QuickCSS",
         }
     }
@@ -623,7 +623,7 @@ fn confirm(key: Option<String>) {
 }
 
 fn cancel(cx: &mut Context<Root>) -> gpui::Stateful<gpui::Div> {
-    quiet("themes-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| {
+    quiet("themes-cancel", dc_intl::tr("Cancel")).on_click(cx.listener(|_, _, _, cx| {
         confirm(None);
         cx.notify();
     }))
@@ -917,7 +917,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use themes::BackgroundMaterial::{Acrylic, Mica, Opaque};
-        let choices = [(Opaque, "Off"), (Acrylic, "Acrylic"), (Mica, "Mica")];
+        let choices = [(Opaque, dc_intl::t("nrUzFL")), (Acrylic, "Acrylic"), (Mica, "Mica")];
         let buttons = row()
             .gap(px(2.))
             .p(px(3.))
@@ -1099,7 +1099,7 @@ impl Root {
                 .into_any_element();
                 let mut byline = Vec::new();
                 if !item.meta.author.is_empty() {
-                    byline.push(format!("by {}", item.meta.author));
+                    byline.push(dc_intl::msg!("uU9le8", artists = item.meta.author));
                 }
                 if !item.meta.version.is_empty() {
                     byline.push(format!("v{}", item.meta.version));
@@ -1152,7 +1152,7 @@ impl Root {
                         );
                 } else {
                     let file = filename.clone();
-                    let remove = quiet(format!("theme-del-{filename}"), "Delete").on_click(
+                    let remove = quiet(format!("theme-del-{filename}"), dc_intl::t("oyYWHE")).on_click(
                         cx.listener(move |_, _, _, cx| {
                             confirm(Some(filename.clone()));
                             cx.notify();
@@ -1205,7 +1205,7 @@ impl Root {
                 16.,
                 "--text-subtle",
             ))
-            .child("Advanced")
+            .child(dc_intl::t("yb+9s7"))
             .on_click(cx.listener(move |_, _, _, cx| {
                 UI_STATE.with(|s| s.borrow_mut().advanced = !expanded);
                 cx.notify();
@@ -1334,7 +1334,7 @@ impl Root {
                 )
                 .into_any_element();
         }
-        quiet("themes-clear", "Clear")
+        quiet("themes-clear", dc_intl::tr("Clear"))
             .on_click(cx.listener(move |_, _, _, cx| {
                 confirm(Some(key.to_owned()));
                 cx.notify();
@@ -1451,7 +1451,7 @@ impl Root {
                 }
             }
             Some(bg) if bg.gradient.is_some() => "CSS linear-gradient".to_owned(),
-            _ => "None".to_owned(),
+            _ => dc_intl::tr("None").to_owned(),
         };
 
         let summary = format!(

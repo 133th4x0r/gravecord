@@ -231,7 +231,7 @@ fn silent_typing_options() -> Vec<super::super::slash::Opt> {
     );
     toggle.choices = vec![
         ("Global".to_owned(), json!("global")),
-        ("Channel".to_owned(), json!("channel")),
+        (dc_intl::tr("Channel").to_owned(), json!("channel")),
         ("Guild".to_owned(), json!("guild")),
     ];
     let mut options = vec![toggle];
@@ -291,7 +291,7 @@ impl Root {
             .map(|(index, command)| {
                 let options = match command.does {
                     Does::Track | Does::Album | Does::Artist => {
-                        vec![message_option("Your message", false)]
+                        vec![message_option(dc_intl::tr("Your message"), false)]
                     }
                     Does::Refresh => vec![super::super::slash::Opt::new(
                         "user",

@@ -33,7 +33,7 @@ impl ShapeKind {
         match self {
             Self::Rectangle => "Rectangle",
             Self::Ellipse => "Ellipse",
-            Self::Line => "Line",
+            Self::Line => dc_intl::tr("Line"),
             Self::Arrow => "Arrow",
         }
     }

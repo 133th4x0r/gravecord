@@ -615,6 +615,9 @@ fn calendar(ms: i64, now: chrono::DateTime<chrono::Local>) -> String {
         return String::new();
     };
     let days = (local.date_naive() - now.date_naive()).num_days();
+    if dc_intl::locale() != dc_intl::DEFAULT_LOCALE {
+        return super::timestamps::calendar_time(local, now, false);
+    }
     let time = local.format("%-I:%M %p");
     match days {
         0 => format!("Today at {time}"),
@@ -899,7 +902,7 @@ fn automod_trigger_metadata_text(value: &Value) -> Option<String> {
             .filter_map(Value::as_u64)
             .map(|preset| match preset {
                 1 => "Profanity",
-                2 => "Sexual Content",
+                2 => dc_intl::t("URSMet"),
                 3 => "Slurs",
                 _ => dc_intl::t("SP9BBx"),
             })
@@ -1465,7 +1468,7 @@ impl Root {
                 LOCALES
                     .iter()
                     .find(|(locale, _)| *locale == wanted)
-                    .map(|(_, name)| (*name).to_owned())
+                    .map(|(_, name)| dc_intl::tr(name).to_owned())
             }),
             "video_quality_mode" => map_both(&|value| {
                 Some(if value.as_u64()? == 2 {
@@ -1641,11 +1644,12 @@ impl Root {
             }),
             "scheduled_start_time" | "scheduled_end_time" => map_both(&|value| {
                 let time = chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
-                Some(
-                    time.to_local()
-                        .format("%A, %B %-d, %Y %-I:%M %p")
-                        .to_string(),
-                )
+                let time = time.to_local();
+                Some(format!(
+                    "{} {}",
+                    super::timestamps::date_words(time.date_naive(), "yMMMMEEEEd"),
+                    super::timestamps::time_words(time.time())
+                ))
             }),
             _ => {
                 let mut kept = change.clone();

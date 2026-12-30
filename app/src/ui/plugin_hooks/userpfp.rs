@@ -987,7 +987,7 @@ impl Root {
                             .flex_col()
                             .items_center()
                             .gap(px(6.))
-                            .child(label("Original"))
+                            .child(label(dc_intl::tr("Original")))
                             .child(avatar(original_image, false)),
                     )
                     .child(
@@ -1065,14 +1065,14 @@ impl Root {
         if avatars(|list| list.contains(user)) {
             buttons.push(modal::button(
                 "userpfp-delete",
-                "Delete",
+                dc_intl::t("oyYWHE"),
                 modal::Tone::Critical,
                 |this, _, cx| this.userpfp_delete(cx),
             ));
         }
         buttons.push(modal::button(
             "userpfp-save",
-            "Save",
+            dc_intl::tr("Save"),
             modal::Tone::Primary,
             |this, _, cx| this.userpfp_save(cx),
         ));

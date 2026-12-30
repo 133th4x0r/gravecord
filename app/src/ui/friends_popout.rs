@@ -248,8 +248,8 @@ impl Root {
                             .to_uppercase()
                             .to_string();
                         let sub = game_name.clone().unwrap_or_else(|| match kind {
-                            3 => "Incoming Friend Request".to_owned(),
-                            4 => "Outgoing Friend Request".to_owned(),
+                            3 => dc_intl::tr("Incoming Friend Request").to_owned(),
+                            4 => dc_intl::tr("Outgoing Friend Request").to_owned(),
                             _ => status.clone(),
                         });
                         let invite_game = game_name.clone();
@@ -506,20 +506,20 @@ impl Root {
                             .child(tab_pill(
                                 FriendsPopoutTab::Online,
                                 "fp-tab-online",
-                                "Online".to_owned(),
+                                dc_intl::t("WbGtnH").to_owned(),
                             ))
                             .child(tab_pill(
                                 FriendsPopoutTab::All,
                                 "fp-tab-all",
-                                "All".to_owned(),
+                                dc_intl::t("E407b7").to_owned(),
                             ))
                             .child(tab_pill(
                                 FriendsPopoutTab::Pending,
                                 "fp-tab-pending",
                                 if pending_count > 0 {
-                                    format!("Pending ({pending_count})")
+                                    dc_intl::msg!("Wo+zL0", count = pending_count)
                                 } else {
-                                    "Pending".to_owned()
+                                    dc_intl::tr("Pending").to_owned()
                                 },
                             )),
                     ),

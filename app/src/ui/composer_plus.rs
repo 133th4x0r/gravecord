@@ -917,10 +917,9 @@ impl Root {
                     .into_any_element()
             })
             .collect();
-        let duration_label = DURATIONS
-            .iter()
-            .find(|(hours, _)| *hours == form.duration)
-            .map_or(dc_intl::tr("24 hours"), |(_, label)| dc_intl::tr(label));
+        let duration_label = super::message_text::filled(
+            DURATIONS.iter().find(|(hours, _)| *hours == form.duration).map_or("24 hours", |(_, label)| *label),
+        );
         let poll_trigger_bounds = self.tip_anchors.borrow().get("poll-duration").copied();
         let list = form.duration_open.then(|| {
             gpui::deferred(
@@ -964,7 +963,7 @@ impl Root {
                             .hover(|this| this.bg(color("--background-mod-subtle")))
                             .text_size(px(14.))
                             .text_color(color("--text-default"))
-                            .child(div().min_w_0().truncate().child(dc_intl::tr(text)))
+                            .child(div().min_w_0().truncate().child(super::message_text::filled(text)))
                             .on_click(self.on_view(cx, move |this, _, _, cx| {
                                 if let Some(form) = this.poll.as_mut() {
                                     form.duration = hours;

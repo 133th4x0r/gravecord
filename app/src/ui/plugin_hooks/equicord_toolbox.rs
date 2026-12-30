@@ -313,7 +313,7 @@ impl Root {
                                             } else {
                                                 "--text-muted"
                                             }))
-                                            .child(if enabled { "ON" } else { "OFF" }),
+                                            .child(if enabled { dc_intl::tr("ON") } else { dc_intl::tr("OFF") }),
                                     )
                             })),
                     )

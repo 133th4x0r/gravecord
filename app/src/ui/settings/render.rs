@@ -168,19 +168,20 @@ pub(super) fn label_extent(
     badge: bool,
     description: Runs,
 ) -> (Pixels, Pixels) {
-    let text: String = description.iter().map(|(part, _)| *part).collect();
+    let drawn = dc_intl::tr(label);
+    let (text, ..) = super::run_ranges(description);
     let description_cap = description_max_width(window);
     // The NEW badge: 8px gap, 8px padding each side around 12px semibold text.
     let badge_width = if badge {
-        px(8. + 16.) + measure(window, badge_text(label), 12., 600.)
+        px(8. + 16.) + measure(window, &badge_text(label), 12., 600.)
     } else {
         px(0.)
     };
-    let widest = measure(window, label, 16., 500.)
+    let widest = measure(window, drawn, 16., 500.)
         .max(measure(window, &text, 14., 400.).min(description_cap));
-    let max_content = (measure(window, label, 16., 500.) + badge_width).max(widest);
+    let max_content = (measure(window, drawn, 16., 500.) + badge_width).max(widest);
     let min_content = badge_width
-        .max(longest_word(window, label, 16., 500.))
+        .max(longest_word(window, drawn, 16., 500.))
         .max(longest_word(window, &text, 14., 400.));
     (max_content, min_content)
 }
@@ -221,11 +222,18 @@ pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
         })
         .collect();
     // The links keep their English words for the clicks, in their order.
-    let mut english_links = english
+    let english_links: Vec<&'static str> = english
         .iter()
         .filter(|(_, style)| *style == dc_intl::parts::Style::Link)
-        .map(|(part, _)| *part);
-    for (part, style) in dc_intl::parts::parts(&english) {
+        .map(|(part, _)| *part)
+        .collect();
+    let parts = match runs {
+        [(text, false)] if !text.starts_with('\u{2}') => {
+            vec![(crate::ui::message_text::filled(text).to_string(), dc_intl::parts::Style::Plain, 0)]
+        }
+        _ => dc_intl::parts::linked(&english),
+    };
+    for (part, style, place) in parts {
         let start = text.len();
         let (link, bold) = (
             style == dc_intl::parts::Style::Link,
@@ -234,7 +242,7 @@ pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
         text.push_str(&part);
         if link {
             ranges.push(start..text.len());
-            words.push(english_links.next().unwrap_or_default());
+            words.push(english_links.get(place).copied().unwrap_or_default());
             links.push((
                 start..text.len(),
                 HighlightStyle {
@@ -276,11 +284,11 @@ pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
 }
 
 /// The badge beside a row's title: NEW, and BETA for Show Favorites server (`badge: "beta"`, module 158935 `ne`).
-fn badge_text(label: &str) -> &'static str {
+fn badge_text(label: &str) -> String {
     if label == "Show Favorites server" {
-        "BETA"
+        dc_intl::uppercase(dc_intl::t("oW0eUd"))
     } else {
-        dc_intl::tr("NEW")
+        dc_intl::tr("NEW").to_owned()
     }
 }
 
@@ -361,7 +369,7 @@ fn label_block_with(
                 .line_height(px(20.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-strong"))
-                .child(dc_intl::tr(label)),
+                .child(crate::ui::message_text::filled(label)),
         )
         .when(badge, |this| this.child(super::badge(badge_text(label))));
     let line = match title {
@@ -1056,7 +1064,7 @@ impl Root {
             .unwrap_or(0);
         let labels: Vec<SharedString> = options
             .iter()
-            .map(|option| dc_intl::tr(option).into())
+            .map(|option| crate::ui::message_text::filled(option))
             .collect();
         self.select_with_list(key, open_key, &labels, current, captured, width, cx)
     }
@@ -1479,7 +1487,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child(legend)
+                            .child(dc_intl::tr(legend))
                     }))
                     .child(
                         div()
@@ -1495,7 +1503,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-muted"))
-                                    .child(group)
+                                    .child(dc_intl::tr(group))
                             }))
                             .children(rows),
                     )
@@ -2053,7 +2061,7 @@ impl Root {
                 false,
             )],
         };
-        debug_assert_eq!(runs[0].0, description);
+        debug_assert_eq!(dc_intl::tr(runs[0].0), description);
         self.switch_row(key, label, false, runs, on, false, 660., window, cx)
     }
 
@@ -2086,6 +2094,27 @@ impl Root {
             }
         };
         let label_side = match preview {
+            // The description ends in the emoji itself (`emojiHook` of `GejoQK`), a block of 1.375em under its line.
+            _ if key == EMOTICONS => {
+                let (before, _, after) =
+                    crate::ui::message_text::split_message("GejoQK", &[], "emojiHook");
+                block(&[], cx).child(
+                    div()
+                        .max_w(cap)
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .text_color(color("--text-subtle"))
+                        .child(before.trim_end().to_owned())
+                        .child(
+                            div().size(px(19.25)).children(
+                                self.images
+                                    .get(&format!("emoji:{EMOTICON_EXAMPLE}"))
+                                    .map(|image| img(image.clone()).size(px(19.25))),
+                            ),
+                        )
+                        .children(Some(after.trim_start().to_owned()).filter(|text| !text.is_empty())),
+                )
+            }
             Some(sound) => block(&[], cx).child(
                 div()
                     .max_w(cap)
@@ -2099,18 +2128,7 @@ impl Root {
                     ),
             ),
             None => block(description, cx),
-        }
-        .when(key == EMOTICONS, |this| {
-            // The description ends in the emoji itself (`emojiHook` of `GejoQK`), a block of 1.375em under its line.
-            this.child(
-                div()
-                    .mt(px(-4.))
-                    .size(px(19.25))
-                    .children(self.images.get(&format!("emoji:{EMOTICON_EXAMPLE}")).map(
-                        |image| img(image.clone()).size(px(19.25)),
-                    )),
-            )
-        });
+        };
         div()
             .flex()
             .when(description.is_empty(), |this| this.items_center())

@@ -2884,11 +2884,7 @@ pub(super) fn report_to_mod_channel_items(
 pub(super) fn activity_popout_overflow_items(show_device_permissions: bool) -> Vec<Entry> {
     let mut out = Vec::new();
     if show_device_permissions {
-        let label = if dc_intl::has_key("wum6n2") {
-            dc_intl::t("wum6n2")
-        } else {
-            dc_intl::tr("Device Permissions")
-        };
+        let label = dc_intl::t("wum6n2");
         group(
             &mut out,
             vec![Row::new(Act::DevicePermissions, label).icon("role_shield")],
@@ -7688,7 +7684,7 @@ impl Root {
                         .iter()
                         .find(|dm| dm.id == channel)
                         .and_then(|dm| dm.name.clone())
-                        .unwrap_or_else(|| "Group DM".to_owned());
+                        .unwrap_or_else(|| dc_intl::tr("Group DM").to_owned());
                     self.open_set_custom_color(channel, label, window, cx);
                 }
             }
@@ -7875,8 +7871,8 @@ impl Root {
                     self.dismiss_hover_popout();
                     self.close_full_profile(cx);
                     self.open_settings_category(
-                        dc_intl::tr("Connected Apps"),
-                        dc_intl::tr("Connections"),
+                        "Connected Apps",
+                        "Connections",
                         cx,
                     );
                 }
@@ -8015,8 +8011,8 @@ impl Root {
                 self.context.recent_entry = None;
                 self.close_full_profile(cx);
                 self.open_settings_category(
-                    dc_intl::tr("Connected Apps"),
-                    dc_intl::tr("Connections"),
+                    "Connected Apps",
+                    "Connections",
                     cx,
                 );
             }
@@ -8074,8 +8070,8 @@ impl Root {
                     self.open_settings_page("activity_privacy", cx);
                 } else {
                     self.open_settings_category(
-                        dc_intl::tr("Connected Apps"),
-                        dc_intl::tr("Connections"),
+                        "Connected Apps",
+                        "Connections",
                         cx,
                     );
                 }
@@ -8401,7 +8397,7 @@ impl Root {
                 self.open_server_settings_at(guild, super::server_settings::Page::Soundboard, cx);
             }
             (Act::PrivacySettings, Target::Guild(_)) => {
-                self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
+                self.open_settings_section("Data & Privacy", cx)
             }
             (
                 Act::EditProfile,
@@ -11709,7 +11705,7 @@ impl super::Root {
                 if super::plugin_hooks::remix_revived::on() {
                     items.push(Entry::Separator);
                     added_sep = true;
-                    items.push(Entry::Row(Row::new(Act::PluginRemixImage, "Remix")));
+                    items.push(Entry::Row(Row::new(Act::PluginRemixImage, dc_intl::tr("Remix"))));
                 }
                 if super::plugin_hooks::file_upload::on() && self.context.image_target.is_some() {
                     if !added_sep {

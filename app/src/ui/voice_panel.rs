@@ -1644,15 +1644,7 @@ impl Root {
             .filter(|c| !c.is_empty());
         let copied = modal.copied;
         let copy_value = chunks.as_ref().map(|c| c.join(" "));
-        let (foot_before, foot_link, foot_after) = if dc_intl::has_key("H3+ktv") {
-            split_link_message("H3+ktv", &[("helpArticle", ENCRYPTION_ARTICLE.into())])
-        } else {
-            (
-                "A new code is generated when people join or leave this stream. ".to_owned(),
-                "Learn more about end-to-end encryption.".to_owned(),
-                String::new(),
-            )
-        };
+        let (foot_before, foot_link, foot_after) = split_link_message("H3+ktv", &[("helpArticle", ENCRYPTION_ARTICLE.into())]);
 
         let code_row = |slice: &[String]| {
             div()

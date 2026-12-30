@@ -648,7 +648,7 @@ impl Root {
                     true,
                 )
                 .child(
-                    button("crpc-sharing", "Enable Activity Sharing", false, false).on_click(
+                    button("crpc-sharing", dc_intl::tr("Enable Activity Sharing"), false, false).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.toggle_pref("activity_privacy_setting", true);
                             cx.notify();
@@ -758,7 +758,7 @@ impl Root {
                 .child(child)
         };
         let mut form: Vec<AnyElement> = Vec::new();
-        form.push(heading("Presets").into_any_element());
+        form.push(heading(dc_intl::t("r15Wrn")).into_any_element());
         form.push(
             div()
                 .flex()
@@ -770,7 +770,7 @@ impl Root {
                         .child(field_box(editor.into_any_element(), false))
                 }))
                 .child(
-                    button("crpc-save", "Save", false, typed_name.is_empty()).when(
+                    button("crpc-save", dc_intl::tr("Save"), false, typed_name.is_empty()).when(
                         !typed_name.is_empty(),
                         |this| {
                             this.on_click(
@@ -816,7 +816,7 @@ impl Root {
                         }),
                     )
                     .child(
-                        button("crpc-delete", "Delete", true, none).when(!none, |this| {
+                        button("crpc-delete", dc_intl::t("oyYWHE"), true, none).when(!none, |this| {
                             this.on_click(
                                 cx.listener(|this, _, _, cx| this.custom_rpc_delete_preset(cx)),
                             )

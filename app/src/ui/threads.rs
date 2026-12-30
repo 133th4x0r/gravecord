@@ -122,16 +122,16 @@ pub(super) fn short_ago(milliseconds: i64) -> String {
     if seconds < 60 {
         "1m ago".to_owned()
     } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
+        dc_intl::msg!("N9M4N1", count = seconds / 60)
     } else if seconds < 86_400 {
-        format!("{}h ago", seconds / 3600)
+        dc_intl::msg!("p0KedC", count = seconds / 3600)
     } else if seconds < 2_592_000 {
-        format!("{}d ago", seconds / 86_400)
+        dc_intl::msg!("gjK5av", count = seconds / 86_400)
     } else if seconds < 31_104_000 {
         dc_intl::t("kHo4Or").to_owned()
     } else {
         let then = chrono::Utc::now() - chrono::Duration::milliseconds(milliseconds);
-        then.format("%B %-d, %Y").to_string()
+        super::timestamps::date_words(then.date_naive(), "yMMMMd")
     }
 }
 
@@ -614,7 +614,7 @@ impl Root {
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::search(style, cx);
-            editor.set_placeholder(dc_intl::tr("Search for Thread Name").to_owned());
+            editor.set_placeholder_message("Search for Thread Name");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -938,14 +938,12 @@ impl Root {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::tr("New Thread").to_owned());
+            editor.set_placeholder_message("New Thread");
             editor
         });
         let message = cx.new(|cx| {
             let mut editor = Editor::new(super::message_box_style(), cx);
-            editor.set_placeholder(
-                dc_intl::tr("Enter a message to start the conversation!").to_owned(),
-            );
+            editor.set_placeholder_message("Enter a message to start the conversation!");
             editor
         });
         let name_events = cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {
@@ -1012,7 +1010,7 @@ impl Root {
             // As TRAFFIC/thread-from-message.json records it.
             Some(starter) => (
                 format!("/channels/{}/messages/{}/threads", form.parent, starter.id),
-                "Message",
+                dc_intl::t("BAB0yK"),
             ),
             None => (
                 format!("/channels/{}/threads", form.parent),
@@ -1141,16 +1139,18 @@ impl Root {
             // `subtext_yRVHqK` is a `body-sm/normal` flex row: 18px tall (the 16px avatar is shorter than the line).
             let mut row = line().h(px(18.));
             if let Some(owner) = owner {
+                let (before, after) =
+                    super::message_text::around_message("GFDmd/", owner.display_name(), "authorHook");
+                let before = before.trim_end();
                 row = row
                     .child(self.thread_avatar(&owner, 16., cx).mr(px(8.)))
                     // `GFDmd/` "Started by {authorHook}": the words stay `text-default`; the name is
                     // `startedByName_yRVHqK` (semibold, 4px in, at most 150px) in the member's role colour.
-                    .child(div().flex_none().child("Started by"))
+                    .when(!before.is_empty(), |row| row.child(div().flex_none().mr(px(4.)).child(before.to_owned())))
                     .child(
                         div()
                             .flex_none()
                             .max_w(px(150.))
-                            .ml(px(4.))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -1158,6 +1158,7 @@ impl Root {
                             .text_color(self.guild_author_color(owner.id, "--text-default"))
                             .child(self.role_named(&owner, owner.display_name().to_owned())),
                     )
+                    .when(!after.is_empty(), |row| row.child(div().flex_none().child(after)))
                     // `.bullet_yRVHqK`: `--background-mod-muted`, 8px each side.
                     .child(
                         div()

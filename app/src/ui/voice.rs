@@ -2659,7 +2659,7 @@ impl Root {
                     } else {
                         right_icons.push(icon_with_tip(
                             "game",
-                            format!("Playing {game_name}").into(),
+                            dc_intl::msg!("nmMsyj", game = game_name).into(),
                             game_el,
                             cx,
                         ));
@@ -2680,7 +2680,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(700.))
                             .text_color(gpui::rgba(0xffffffff))
-                            .child(dc_intl::t("dI3q4h").to_uppercase())
+                            .child(dc_intl::uppercase(dc_intl::t("dI3q4h")))
                             .into_any_element(),
                     );
                 }
@@ -2987,7 +2987,7 @@ pub(super) fn voice_member_rows_in(from: f32, to: f32, total: usize) -> (usize, 
 fn stage_listening_label(audience: usize) -> String {
     let raw = dc_intl::format("+v2pN2", &[("count", dc_intl::Arg::Num(audience as f64))]);
     if raw == "+v2pN2" {
-        format!("{audience} listening")
+        dc_intl::msg!("L9FN16", userCount = audience)
     } else {
         raw
     }

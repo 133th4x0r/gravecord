@@ -193,7 +193,7 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "update-confirm",
-                title: "Briefly leave voice?".into(),
+                title: dc_intl::tr("Briefly leave voice?").into(),
                 subtitle: Some(
                     div()
                         .child(SharedString::from(
@@ -203,12 +203,12 @@ impl Root {
                 ),
                 body: None,
                 buttons: vec![
-                    modal::button("update-cancel", "Cancel", Tone::Secondary, |_, _, _| {
+                    modal::button("update-cancel", dc_intl::t("ETE/oC"), Tone::Secondary, |_, _, _| {
                         CONFIRMING.store(false, Ordering::Relaxed);
                     }),
                     modal::button(
                         "update-anyway",
-                        "Update anyway!",
+                        dc_intl::tr("Update anyway!"),
                         Tone::Critical,
                         |this, _, cx| this.update_install(cx),
                     ),

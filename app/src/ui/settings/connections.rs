@@ -236,11 +236,7 @@ fn app_icon_key(id: &str) -> String {
 
 /// `AioIGb`: "1 connection" or "N connections".
 pub(super) fn count_line(count: usize) -> String {
-    if count == 1 {
-        "1 connection".to_owned()
-    } else {
-        format!("{count} connections")
-    }
+    dc_intl::format("AioIGb", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 /// One connected account as a row shows it: its platform, its name and the route that removes it.
@@ -750,7 +746,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(crate::ui::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("5prvKe").to_owned());
+            editor.set_placeholder_key("5prvKe");
             if !query.is_empty() {
                 editor.set_text(&query);
             }

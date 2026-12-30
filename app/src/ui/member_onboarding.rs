@@ -349,7 +349,7 @@ pub(super) fn onboarding_connection_copy(conn: &OnboardingConnection) -> (String
             Some("xbox") => "Xbox".to_owned(),
             Some("playstation") => "PlayStation Network".to_owned(),
             Some("battlenet") => "Battle.net".to_owned(),
-            Some("epicgames") => "Epic Games".to_owned(),
+            Some("epicgames") => dc_intl::tr("Epic Games").to_owned(),
             Some("riotgames") => "Riot Games".to_owned(),
             Some(other) if !other.is_empty() => {
                 let mut chars = other.chars();

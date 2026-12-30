@@ -251,7 +251,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-default"))
-                                    .child(*label),
+                                    .child(dc_intl::tr(label)),
                             )
                     })),
             )

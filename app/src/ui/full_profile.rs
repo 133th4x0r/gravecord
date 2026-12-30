@@ -310,7 +310,7 @@ pub(in crate::ui) fn profile_date(value: &str) -> Option<String> {
                 .ok()
                 .map(|date| date.date())
         })?;
-    Some(local.format("%b %-d, %Y").to_string())
+    Some(super::timestamps::date_words(local, "yMMMd"))
 }
 
 fn encode_uri_segment(input: &str) -> String {
@@ -1330,7 +1330,7 @@ impl Root {
                 ..super::editor_style()
             };
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(dc_intl::t!("VBhOe2").to_owned());
+            editor.set_placeholder_key("VBhOe2");
             editor
         });
         let events = cx.subscribe(&note, |this, editor, event: &EditorEvent, cx| {

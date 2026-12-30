@@ -434,7 +434,7 @@ impl Root {
         }
         if let Some((chosen, starter)) = custom {
             let (owned, prop) = (file.to_owned(), property.to_owned());
-            list = list.child(option(options.len(), "Custom".to_owned(), chosen).on_click(cx.listener(
+            list = list.child(option(options.len(), dc_intl::t("2ArXy1").to_owned(), chosen).on_click(cx.listener(
                 move |_, _, _, cx| {
                     if chosen {
                         return;

@@ -37,8 +37,8 @@ pub(crate) fn human_friendly_join(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [a] => a.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [a, b] => dc_intl::msg!("t1DyC1", user1 = a, user2 = b),
+        [rest @ .., last] => dc_intl::msg!("PIMweg", items = rest.join(", "), last = last),
     }
 }
 

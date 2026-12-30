@@ -318,7 +318,7 @@ pub(in super::super) fn calendar(
                         .text_color(color("--text-strong"))
                         .text_center()
                         .child(SharedString::from(
-                            month.format("%B %Y").to_string().to_uppercase(),
+                            dc_intl::uppercase(&crate::ui::timestamps::date_words(month, "yMMMM")),
                         )),
                 )
                 // The header's rule: 1px at 0.2 of the darkest background, 20px under the month name.

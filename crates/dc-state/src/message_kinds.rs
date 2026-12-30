@@ -1427,7 +1427,7 @@ pub fn system_line(message: &Message, context: &LineContext) -> Option<Line> {
                 ),
             )
         }
-        // `iB`, `iJ`, `iz`: the guild's name, else the literal "this server" (`iV`, not a catalog message).
+        // `iB`, `iJ`, `iz`: the guild's name, else "this server" (`iV`).
         GUILD_DISCOVERY_DISQUALIFIED
         | GUILD_DISCOVERY_GRACE_PERIOD_INITIAL_WARNING
         | GUILD_DISCOVERY_GRACE_PERIOD_FINAL_WARNING => {
@@ -1437,7 +1437,7 @@ pub fn system_line(message: &Message, context: &LineContext) -> Option<Line> {
                 _ => "/TfvyR",
             };
             let shown = if guild.is_empty() {
-                "this server".to_owned()
+                dc_intl::t("wBceYP").to_owned()
             } else {
                 guild.clone()
             };

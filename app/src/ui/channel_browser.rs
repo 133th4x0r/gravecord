@@ -638,7 +638,7 @@ impl Root {
                 style.placeholder = "--input-placeholder-text-default".into();
                 let mut editor = Editor::new(style, cx);
                 editor.set_scrolling_single_line();
-                editor.set_placeholder(dc_intl::tr("Search Channels").into());
+                editor.set_placeholder_message("Search Channels");
                 editor
             });
             let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {

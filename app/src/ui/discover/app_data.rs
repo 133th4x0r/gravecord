@@ -287,7 +287,7 @@ pub fn install_permissions(body: &Value) -> Vec<&'static str> {
     PERMISSION_LABELS
         .iter()
         .filter(|(bit, _)| mask & (1u64 << bit) != 0)
-        .map(|(_, label)| *label)
+        .map(|(_, label)| dc_intl::tr(label))
         .collect()
 }
 

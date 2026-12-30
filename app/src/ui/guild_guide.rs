@@ -501,14 +501,14 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child(div().flex_1().min_w_0().truncate().child("Get Started"))
+                                .child(div().flex_1().min_w_0().truncate().child(dc_intl::tr("Get Started")))
                                 .child(
                                     div()
                                         .flex_none()
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(500.))
-                                        .child(format!("{completed} of {total}")),
+                                        .child(dc_intl::msg!("wmUSiy", count = completed, max = total)),
                                 )
                                 .child(icon("menu_caret_right", 16., "--text-strong").flex_none()),
                         )
@@ -592,7 +592,7 @@ impl Root {
                                 } else {
                                     "--channels-default"
                                 }))
-                                .child("Server Guide"),
+                                .child(dc_intl::tr("Server Guide")),
                         ),
                 ),
             )
@@ -791,7 +791,7 @@ impl Root {
                         .line_height(px(24.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
-                        .child("Get Started"),
+                        .child(dc_intl::tr("Get Started")),
                 );
                 for task in home_tasks.into_iter().flatten() {
                     let Some(channel) = task
@@ -915,7 +915,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Read the rules"),
+                                    .child(dc_intl::tr("Read the rules")),
                             ),
                     );
                 }
@@ -1066,7 +1066,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Server Guide"),
+                    .child(dc_intl::tr("Server Guide")),
             );
         let page = div()
             .relative()

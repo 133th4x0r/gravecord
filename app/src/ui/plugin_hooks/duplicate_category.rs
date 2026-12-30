@@ -98,7 +98,7 @@ impl Root {
         };
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
-            ed.set_placeholder("New Category".to_owned());
+            ed.set_placeholder_message("New Category");
             ed.set_text(&name);
             ed
         });
@@ -209,7 +209,7 @@ impl Root {
                             .text_size(px(12.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-muted"))
-                            .child("CATEGORY NAME"),
+                            .child(dc_intl::uppercase(dc_intl::t("OCAkGP"))),
                     )
                     .child(
                         div()
@@ -270,13 +270,13 @@ impl Root {
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![
-                    modal::button("dup-cat-cancel", "Cancel", Tone::Secondary, |_, _, cx| {
+                    modal::button("dup-cat-cancel", dc_intl::tr("Cancel"), Tone::Secondary, |_, _, cx| {
                         close();
                         cx.notify();
                     }),
                     modal::button(
                         "dup-cat-create",
-                        "Create Category",
+                        dc_intl::tr("Create Category"),
                         if valid {
                             Tone::Primary
                         } else {

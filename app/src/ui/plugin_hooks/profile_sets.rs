@@ -304,7 +304,7 @@ impl Root {
                     )),
             )
             .child(
-                super::action_chip("ps-open-editor", "Edit Profiles", false, false).on_click(
+                super::action_chip("ps-open-editor", dc_intl::tr("Edit Profiles"), false, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.open_profile_editor(cx);
                     }),
@@ -345,7 +345,7 @@ impl Root {
                 .child(plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "ps-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         cx.listener(|_, _, _, cx| {
                             close_modal();
                             cx.notify();
@@ -353,7 +353,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "ps-confirm",
-                        "Save",
+                        dc_intl::tr("Save"),
                         cx.listener(|this, _, _, cx| {
                             this.confirm_save_profile_preset(cx);
                         }),

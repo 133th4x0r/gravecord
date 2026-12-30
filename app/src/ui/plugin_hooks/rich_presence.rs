@@ -368,7 +368,7 @@ impl Root {
             if POLL_ACTIVE.with(|c| c.get()) {
                 POLL_ACTIVE.with(|c| c.set(false));
                 self.clear_rich_presence_activities();
-                set_status(None, "Disabled", None);
+                set_status(None, dc_intl::t("yJyctb"), None);
             }
             return;
         }
@@ -701,7 +701,7 @@ impl Root {
                 "RichPresence request failed: service={key} status={}",
                 body["status"].as_u64().unwrap_or(0)
             );
-            set_status(Some(key), "Idle", Some(err));
+            set_status(Some(key), dc_intl::tr("Idle"), Some(err));
             self.show_rich_presence(key, None);
             cx.notify();
             return true;
@@ -780,7 +780,7 @@ impl Root {
         if let Some(act) = activity {
             let summary = format!(
                 "{} — {}",
-                act["name"].as_str().unwrap_or("Activity"),
+                act["name"].as_str().unwrap_or(dc_intl::tr("Activity")),
                 act["details"].as_str().unwrap_or("")
             );
             set_status(Some(key), summary, None);

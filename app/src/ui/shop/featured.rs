@@ -1443,9 +1443,9 @@ impl Root {
             _ => dc_intl::tr("Popular"),
         };
         let mut options = vec![
-            ("Popular", Sort::Popular),
-            ("Recently Added", Sort::Recent),
-            ("Price: Low to High", Sort::PriceLow),
+            (dc_intl::t("Y68e5p"), Sort::Popular),
+            (dc_intl::tr("Recently Added"), Sort::Recent),
+            (dc_intl::tr("Price: Low to High"), Sort::PriceLow),
         ];
         if has_recommended {
             options.insert(0, ("For You", Sort::Recommended));

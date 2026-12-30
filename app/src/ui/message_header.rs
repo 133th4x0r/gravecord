@@ -203,10 +203,7 @@ pub(super) fn established(guild: Id) -> String {
         .map(|date| {
             dc_intl::t!(
                 "zb2Q56",
-                createdAtDate = date
-                    .to_local()
-                    .format("%b %Y")
-                    .to_string()
+                createdAtDate = super::timestamps::date_words(date.to_local().date_naive(), "yMMM")
             )
         })
         .unwrap_or_default()
@@ -766,7 +763,7 @@ impl Root {
                         AppTag::Server => dc_intl::tr("SERVER"),
                         AppTag::App { .. } => {
                             if super::plugin_hooks::more_user_tags_replaces_app() {
-                                "BOT"
+                                dc_intl::tr("BOT")
                             } else {
                                 dc_intl::tr("APP")
                             }
@@ -843,7 +840,7 @@ impl Root {
                         AppTag::Server => dc_intl::tr("SERVER"),
                         AppTag::App { .. } => {
                             if super::plugin_hooks::more_user_tags_replaces_app() {
-                                "BOT"
+                                dc_intl::tr("BOT")
                             } else {
                                 dc_intl::tr("APP")
                             }

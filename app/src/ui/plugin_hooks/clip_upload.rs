@@ -630,7 +630,7 @@ impl Root {
         let file_section = div()
             .flex()
             .flex_col()
-            .child(heading("File"))
+            .child(heading(dc_intl::tr("File")))
             .child(
                 div()
                     .flex()
@@ -738,7 +738,7 @@ impl Root {
         let participants_section = div()
             .flex()
             .flex_col()
-            .child(heading("Participants"))
+            .child(heading(dc_intl::tr("Participants")))
             .child(
                 div()
                     .mb(px(8.))
@@ -802,7 +802,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .text_color(color("--text-muted"))
-                                .child("Select a game"),
+                                .child(dc_intl::tr("Select a game")),
                         )
                     })
                     .children(game_rows),
@@ -823,21 +823,21 @@ impl Root {
             .children(notice)
             .child(file_section)
             .child(text_section("File name", Field::FileName, false))
-            .child(text_section("Title", Field::Title, false))
+            .child(text_section(dc_intl::tr("Title"), Field::Title, false))
             .child(participants_section)
             .child(text_section("Created at", Field::CreatedAt, false))
-            .child(text_section("Message", Field::Message, true))
+            .child(text_section(dc_intl::t("BAB0yK"), Field::Message, true))
             .child(application_section)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(check_row("clip-upload-spoiler", "Spoiler", spoiler, cx))
-                    .child(check_row("clip-upload-remix", "Remix", remix, cx))
+                    .child(check_row("clip-upload-spoiler", dc_intl::tr("Spoiler"), spoiler, cx))
+                    .child(check_row("clip-upload-remix", dc_intl::tr("Remix"), remix, cx))
                     .child(check_row(
                         "clip-upload-thumbnail",
-                        "Thumbnail",
+                        dc_intl::tr("Thumbnail"),
                         thumbnail,
                         cx,
                     )),
@@ -852,7 +852,7 @@ impl Root {
             buttons: vec![
                 modal::button(
                     "clip-upload-cancel",
-                    "Cancel",
+                    dc_intl::tr("Cancel"),
                     modal::Tone::Secondary,
                     move |this, _, cx| {
                         if !uploading {
@@ -862,7 +862,7 @@ impl Root {
                 ),
                 modal::button(
                     "clip-upload-send",
-                    if uploading { "Uploading" } else { "Upload" },
+                    if uploading { "Uploading" } else { dc_intl::tr("Upload") },
                     if ready {
                         modal::Tone::Primary
                     } else {

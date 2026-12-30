@@ -17,9 +17,9 @@ impl Filter {
     const ALL: [Self; 4] = [Self::All, Self::Dark, Self::Light, Self::Transparent];
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Dark => "Dark",
-            Self::Light => "Light",
+            Self::All => dc_intl::t("E407b7"),
+            Self::Dark => dc_intl::tr("Dark"),
+            Self::Light => dc_intl::tr("Light"),
             Self::Transparent => "Transparent",
         }
     }
@@ -81,13 +81,13 @@ fn store_search(cx: &mut Context<Root>) -> Entity<Editor> {
 fn pager(id: &'static str, page: usize, pages: usize, cx: &mut Context<Root>) -> gpui::Div {
     let mut nav = row().gap(px(9.)).justify_center();
     for (label, target) in [
-        ("Previous", page.checked_sub(1)),
-        ("Next", (page + 1 < pages).then_some(page + 1)),
+        (dc_intl::tr("Previous"), page.checked_sub(1)),
+        (dc_intl::tr("Next"), (page + 1 < pages).then_some(page + 1)),
     ] {
-        if label == "Next" {
+        if label == dc_intl::tr("Next") {
             nav = nav.child(subtle(format!("{} / {pages}", page + 1)).text_size(px(13.)));
         }
-        let symbol = if label == "Next" {
+        let symbol = if label == dc_intl::tr("Next") {
             "plugin_chevron_right"
         } else {
             "chevron_small_left"
@@ -205,7 +205,7 @@ impl Root {
             return control(format!("theme-store-installed-{slug}"))
                 .h(px(32.))
                 .child(icon("circle_check", 16., "--text-feedback-positive"))
-                .child("Installed")
+                .child(dc_intl::tr("Installed"))
                 .text_size(px(13.))
                 .text_color(color("--text-subtle"))
                 .on_click(
@@ -222,7 +222,7 @@ impl Root {
                 .into_any_element();
         }
         let url = entry.download_url.clone();
-        let label = if installed { "Replace file" } else { "Install" };
+        let label = if installed { "Replace file" } else { dc_intl::tr("Install") };
         let button = action(
             format!("theme-store-install-{slug}"),
             label,
@@ -440,7 +440,7 @@ impl Root {
             });
         let mut bar = row().gap(px(10.)).child(search);
         if loading {
-            bar = bar.child(subtle("Loading…").flex_none().text_size(px(13.)));
+            bar = bar.child(subtle(dc_intl::tr("Loading…")).flex_none().text_size(px(13.)));
         } else {
             let reload = control("themes-store-refresh")
                 .rounded(px(8.))
@@ -449,7 +449,7 @@ impl Root {
                 .hover(|s| s.bg(color("--background-mod-subtle")))
                 .child(icon("mod_refresh", 17., "--text-subtle"))
                 .when(!narrow || error.is_some(), |el| {
-                    el.child(if error.is_some() { "Retry" } else { "Refresh" })
+                    el.child(if error.is_some() { dc_intl::tr("Retry") } else { dc_intl::t("wzzjk9") })
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.request_catalog(true);

@@ -22,7 +22,7 @@ fn mode_in(state: &State) -> Option<i64> {
 /// The tooltip of the item.
 pub(super) fn text(mode: i64, friends: usize, servers: usize) -> String {
     match mode {
-        SERVER => format!("{servers} Servers"),
+        SERVER => dc_intl::format("0fkj8J", &[("count", dc_intl::Arg::Num(servers as f64))]),
         FRIEND => format!("{friends} Friends"),
         _ => format!("{friends} Friends, {servers} Servers"),
     }

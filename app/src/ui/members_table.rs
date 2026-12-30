@@ -242,9 +242,12 @@ fn seconds(at: Option<&str>) -> Option<i64> {
 fn long_date(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
         .map(|at| {
-            at.to_local()
-                .format("%b %-d, %Y, %-I:%M %p")
-                .to_string()
+            let at = at.to_local();
+            format!(
+                "{}, {}",
+                super::timestamps::date_words(at.date_naive(), "yMMMd"),
+                super::timestamps::time_words(at.time())
+            )
         })
         .unwrap_or_default()
 }

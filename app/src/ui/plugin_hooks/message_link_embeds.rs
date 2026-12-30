@@ -224,7 +224,7 @@ impl Root {
                     let ch = g.channels.iter().find(|c| c.id == link.channel_id)?;
                     Some(format!("#{} · {}", ch.name, g.name))
                 })
-                .unwrap_or_else(|| "Direct Message".to_owned());
+                .unwrap_or_else(|| dc_intl::tr("Direct Message").to_owned());
             let jump_guild = link.guild_id;
             let jump_ch = link.channel_id;
             let jump_msg = link.message_id;

@@ -421,7 +421,7 @@ impl Root {
                     .into_any_element(),
                 );
             }
-            let name_arg = guild_name.unwrap_or("this server");
+            let name_arg = guild_name.unwrap_or(dc_intl::tr("this server"));
             let subtitle_runs = match kind {
                 JoinConfirmKind::Withdraw => {
                     format_bold_runs("9ZezpN", &[("name", Arg::Str(Cow::Borrowed(name_arg)))])

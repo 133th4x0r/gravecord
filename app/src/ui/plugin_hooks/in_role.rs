@@ -256,7 +256,7 @@ impl Root {
                 body: Some(body),
                 buttons: vec![modal::button(
                     "in-role-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     modal::Tone::Secondary,
                     |_, _, cx| {
                         close();

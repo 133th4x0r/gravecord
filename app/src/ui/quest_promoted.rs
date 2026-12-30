@@ -59,7 +59,7 @@ pub fn promoted_reward_headline(quest: &Quest, is_nitro: bool) -> (bool, String)
         let headline = if headline.contains(&inner) {
             headline
         } else {
-            format!("Claim {inner}")
+            dc_intl::msg!("W8/b3Z", rewardName = inner)
         };
         (is_orbs, headline)
     }

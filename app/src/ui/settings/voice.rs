@@ -1362,6 +1362,7 @@ impl Root {
             .iter()
             .filter(|child| self.voice_row_shown(child.key()))
             .filter_map(node_title)
+            .map(dc_intl::tr)
             .collect();
         let limit = if self.voice_custom_profile() { 3 } else { 2 };
         collapsed_subtitle(&titles, limit)
@@ -2172,7 +2173,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(label_text(label))
+                .child(label_text(dc_intl::tr(label)))
                 .child(
                     div()
                         .text_size(px(14.))
@@ -2189,7 +2190,7 @@ impl Root {
                 )
                 .into_any_element()
         } else if description.is_empty() {
-            label_text(label).into_any_element()
+            label_text(dc_intl::tr(label)).into_any_element()
         } else {
             super::render::label_block(label, false, description).into_any_element()
         };
@@ -2821,7 +2822,7 @@ impl Root {
                 "voice_select_mic",
             ),
             Side::Output => (
-                dc_intl::tr("Speaker"),
+                dc_intl::t("xuYQ0n"),
                 &devices.outputs,
                 &devices.default_output,
                 prefs.output_device(),
@@ -3172,7 +3173,7 @@ impl Root {
                     self.text_with_link(
                         "mic-test-help",
                         &format!("{text} "),
-                        dc_intl::tr("Help!"),
+                        "Help!",
                         "",
                         cx,
                         |_, cx| cx.open_url(NO_INPUT_HELP),
@@ -3355,8 +3356,8 @@ impl Root {
                                 // `openUserSettings(SYSTEM_CUSTOM_KEYBINDS_CATEGORY)`.
                                 |this, cx| {
                                     this.open_settings_category(
-                                        dc_intl::tr("System"),
-                                        dc_intl::tr("Custom Keybinds"),
+                                        "System",
+                                        "Custom Keybinds",
                                         cx,
                                     )
                                 },

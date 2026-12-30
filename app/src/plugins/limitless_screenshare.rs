@@ -33,6 +33,7 @@ impl Preset {
     pub(crate) fn resolution(value: u32) -> Self {
         Self {
             label: if value == 0 {
+                // Compared and saved by this name; the dialog draws it in the interface language.
                 "Source".to_owned()
             } else {
                 format!("{value}p")

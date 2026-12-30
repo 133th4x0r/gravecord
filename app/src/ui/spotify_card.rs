@@ -307,7 +307,7 @@ fn facts(kind: Kind, page: Option<&Page>, songs: Option<usize>) -> String {
             .as_deref()
             .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
         if let Some(date) = date.filter(|_| kind != Kind::Track) {
-            parts.push(date.format("%b %-d, %Y").to_string());
+            parts.push(super::timestamps::date_words(date, "yMMMd"));
         }
         if let Some(track) = page.tracks.first().filter(|track| track.duration_ms > 0) {
             parts.push(length(track));

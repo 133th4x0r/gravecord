@@ -77,13 +77,10 @@ impl Root {
             return names.into_iter().next().unwrap_or_else(|| "???".into());
         }
         if names.is_empty() {
-            format!(
-                "{}'s Group",
-                self.stores
+            dc_intl::msg!("9Uk8PF", name = self.stores
                     .current_user
                     .as_ref()
-                    .map_or("???", User::display_name)
-            )
+                    .map_or("???", User::display_name))
         } else {
             names.join(", ")
         }
@@ -250,7 +247,7 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(color("--text-brand"))
             .cursor_pointer()
-            .child("Reset Friend Nickname")
+            .child(dc_intl::tr("Reset Friend Nickname"))
             .on_click(cx.listener(|this, _, window, cx| {
                 if let Some(dialog) = this.friend_nickname.as_mut() {
                     dialog.input.update(cx, |input, _| input.set_text(""));
@@ -270,13 +267,13 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child("Friend Nickname"),
+                    .child(dc_intl::tr("Friend Nickname")),
             )
             .child(field)
             .child(div().flex().child(reset));
         let mut save = modal::button(
             "friend-nickname-save",
-            "Save",
+            dc_intl::t("R3BPH+"),
             if dialog.pending {
                 modal::Tone::PrimaryDisabled
             } else {
@@ -287,10 +284,10 @@ impl Root {
         save.focus = Some(dialog.save_focus.clone());
         Some(modal::render(modal::Spec {
             id: "friend-nickname-modal",
-            title: if dialog.editing {"Change Friend Nickname"} else {"Add Friend Nickname"}.into(),
-            subtitle: Some(div().child("Find a friend faster with a personal nickname. It will only be visible to you in your direct messages.").into_any_element()),
+            title: if dialog.editing {dc_intl::tr("Change Friend Nickname")} else {dc_intl::tr("Add Friend Nickname")}.into(),
+            subtitle: Some(div().child(dc_intl::tr("Find a friend faster with a personal nickname. It will only be visible to you in your direct messages.")).into_any_element()),
             body: Some(body.into_any_element()),
-            buttons: vec![modal::button("friend-nickname-cancel", "Cancel", modal::Tone::Secondary,
+            buttons: vec![modal::button("friend-nickname-cancel", dc_intl::t("ETE/oC"), modal::Tone::Secondary,
                 |this, _, _| this.friend_nickname = None), save],
             close: Box::new(|this, _, _| this.friend_nickname = None),
         }, cx))

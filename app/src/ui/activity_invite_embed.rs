@@ -882,7 +882,7 @@ impl Root {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--text-muted"))
-                                            .child(dc_intl::t("nAyuPp").to_uppercase()),
+                                            .child(dc_intl::uppercase(dc_intl::t("nAyuPp"))),
                                     )
                                     .child(
                                         div()
@@ -1413,7 +1413,7 @@ impl Root {
         let query = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            ed.set_placeholder_key("5h0QOP");
             ed
         });
         self.activity_invite_modal = Some(ActivityInviteModalState {

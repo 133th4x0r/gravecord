@@ -675,9 +675,7 @@ impl Root {
                     .line_height(px(16.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-default"))
-                    .child(
-                        "Go beyond name and pronouns. Give each server unique banners, themes, decorations, and more with ",
-                    )
+                    .child(crate::ui::message_text::split_message("3PujdE", &[], "$link").0)
                     .child(
                         div()
                             .id("profile-editor-server-nitro-link")
@@ -685,7 +683,8 @@ impl Root {
                             .text_color(color("--text-link"))
                             .child(dc_intl::tr("Nitro"))
                             .on_click(cx.listener(|this, _, _, cx| this.open_nitro(cx))),
-                    ),
+                    )
+                    .child(crate::ui::message_text::split_message("3PujdE", &[], "$link").2),
             );
         let unlock = div()
             .id("profile-editor-server-unlock")
