@@ -409,22 +409,25 @@ struct Own {
 
 static OWN: &[Own] = include!(concat!(env!("OUT_DIR"), "/own.rs"));
 
+/// A locale that reads the own messages of another one, with its own numbers.
+const OWN_READERS: &[(&str, &str)] = &[("es-419", "es-ES")];
+
 /// The own messages of a locale other than en-US, whose own messages are in its catalog.
 fn own(locale: &str) -> Option<&'static Catalog> {
-    static CATALOGS: OnceLock<Vec<Catalog>> = OnceLock::new();
-    let index = OWN.iter().position(|own| own.locale == locale)?;
+    static CATALOGS: OnceLock<Vec<(&str, Catalog)>> = OnceLock::new();
     let catalogs = CATALOGS.get_or_init(|| {
-        OWN.iter()
-            .map(|own| Catalog {
-                formatters: locale_data::formatters(own.locale),
-                sources: Cow::Borrowed(own.json),
-                overflow: Box::default(),
-                entries: Cow::Borrowed(own.entries),
-                parsed: ParsedCache::default(),
-            })
-            .collect()
+        let catalog = |locale: &str, own: &Own| Catalog {
+            formatters: locale_data::formatters(locale),
+            sources: Cow::Borrowed(own.json),
+            overflow: Box::default(),
+            entries: Cow::Borrowed(own.entries),
+            parsed: ParsedCache::default(),
+        };
+        let texts = |locale: &str| OWN.iter().find(|own| own.locale == locale);
+        let readers = OWN_READERS.iter().filter_map(|(reader, locale)| Some((*reader, catalog(reader, texts(locale)?))));
+        OWN.iter().map(|own| (own.locale, catalog(own.locale, own))).chain(readers).collect()
     });
-    catalogs.get(index)
+    catalogs.iter().find_map(|(known, catalog)| (*known == locale).then_some(catalog))
 }
 
 /// The en-US catalogs' JSON: the official one and the own one.

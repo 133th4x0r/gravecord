@@ -246,7 +246,7 @@ impl Root {
             let status_text = if is_loading.as_deref() == Some(entry.family.as_str()) {
                 dc_intl::tr("Loading...").to_owned()
             } else if is_selected {
-                dc_intl::tr("Active").to_owned()
+                dc_intl::t("word.active").to_owned()
             } else if loaded {
                 dc_intl::tr("Cached").to_owned()
             } else {

@@ -86,14 +86,14 @@ fn read_specs_in(state: &State) -> Option<(bool, Vec<BadgeSpec>)> {
             flag("showStageBadge"),
             text("stageBadgeLabel"),
             text("stageBadgeColor"),
-            dc_intl::tr("Stage"),
+            dc_intl::t("word.stage"),
         ),
         row(
             14,
             flag("showDirectoryBadge"),
             text("directoryBadgeLabel"),
             text("directoryBadgeColor"),
-            dc_intl::tr("Directory"),
+            dc_intl::t("word.directory"),
         ),
         row(
             15,

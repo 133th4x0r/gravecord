@@ -5940,3 +5940,25 @@ update.appimage-parts = AppImage'ın bazı parçaları gelmedi
 
 start.failed = gravecord başlatılamadı.
 start.not-responding = gravecord zaten çalışıyor ama yanıt vermiyor. Biraz bekleyip yeniden başlat.
+
+word.3-days = 3 gün
+word.1-week = 1 hafta
+word.1-hour = 1 saat
+word.stage = Sahne
+word.directory = Dizin
+word.nothing = Hiçbir şey
+word.quote = Alıntı Yap
+word.quotation = Alıntı
+word.lyrics = Şarkı sözü
+word.embed = Gömülü içerik
+word.location = Konum
+word.camera = Kamera
+word.small = Küçük
+word.gold = Altın
+word.color = Renk
+word.disabled = Devre Dışı
+word.chat = Sohbet
+word.console = Konsol
+word.user = Kullanıcı
+word.active = Aktif
+word.stop-recording = Kaydı Durdur

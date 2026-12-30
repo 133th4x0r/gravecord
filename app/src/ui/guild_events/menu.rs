@@ -662,7 +662,7 @@ impl Root {
                 let privacy = if found.privacy_level == 1 {
                     dc_intl::t("zEOOOx")
                 } else {
-                    dc_intl::tr("Private")
+                    dc_intl::t("BTLTAs")
                 };
                 let (before, level, after) = crate::ui::message_text::split_message(
                     "UMajol",

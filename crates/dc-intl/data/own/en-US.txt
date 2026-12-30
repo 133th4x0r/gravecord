@@ -5676,3 +5676,26 @@ update.appimage-parts = the AppImage's blocks did not all arrive
 # Message boxes shown before the window opens.
 start.failed = gravecord could not start.
 start.not-responding = gravecord is already running but is not responding. Wait a moment and start it again.
+
+# Words that the official translations have in another sense or another form.
+word.3-days = 3 Days
+word.1-week = 1 Week
+word.1-hour = 1 Hour
+word.stage = Stage
+word.directory = Directory
+word.nothing = Nothing
+word.quote = Quote
+word.quotation = Quote
+word.lyrics = Lyrics
+word.embed = Embed
+word.location = Location
+word.camera = Camera
+word.small = Small
+word.gold = Gold
+word.color = Color
+word.disabled = Disabled
+word.chat = Chat
+word.console = Console
+word.user = User
+word.active = Active
+word.stop-recording = Stop Recording

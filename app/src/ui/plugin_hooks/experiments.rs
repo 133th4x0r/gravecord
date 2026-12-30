@@ -290,7 +290,7 @@ impl Root {
                     .text_size(px(14.))
                     .text_color(color("--text-muted"))
                     .child(match definition.kind {
-                        Kind::User => dc_intl::tr("User"),
+                        Kind::User => dc_intl::t("word.user"),
                         Kind::Guild => dc_intl::t("plugin.guild"),
                     }),
             );

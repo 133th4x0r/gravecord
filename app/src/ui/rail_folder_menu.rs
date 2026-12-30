@@ -729,13 +729,13 @@ impl Root {
             Some(_) if editing => (
                 dc_intl::tr("Edit Category"),
                 dc_intl::tr("Name"),
-                dc_intl::tr("Color"),
+                dc_intl::t("word.color"),
                 dc_intl::tr("Save"),
             ),
             Some(_) => (
                 dc_intl::tr("New Category"),
                 dc_intl::tr("Name"),
-                dc_intl::tr("Color"),
+                dc_intl::t("word.color"),
                 dc_intl::tr("Create"),
             ),
         };

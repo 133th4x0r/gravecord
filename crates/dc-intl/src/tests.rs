@@ -255,30 +255,31 @@ fn the_reverse_table_is_the_literal_en_us_messages() {
 
 #[test]
 fn newer_build_messages_fall_back_to_english_in_other_locales() {
-    // `en-US.newer.json` is merged into en-US only; a German catalog has none of its keys.
+    // `en-US.newer.json` is merged into en-US only; a Dutch catalog has none of its keys, and there are no own Dutch
+    // messages.
     let newer: serde_json::Value =
         serde_json::from_str(include_str!("../data/en-US.newer.json")).unwrap();
     let keys: Vec<&String> = newer["messages"].as_object().unwrap().keys().collect();
     assert!(!keys.is_empty());
-    let german: &'static Catalog = Box::leak(Box::new(
-        Catalog::parse("de", &[r#"{"xNiB/O":["Empfohlen"]}"#]).unwrap(),
+    let dutch: &'static Catalog = Box::leak(Box::new(
+        Catalog::parse("nl", &[r#"{"xNiB/O":["Aanbevolen"]}"#]).unwrap(),
     ));
-    let (locale, found) = message_in("de", Some(german), "xNiB/O").unwrap();
-    assert_eq!(locale, "de");
-    assert_eq!(found.text.as_deref(), Some("Empfohlen"));
+    let (locale, found) = message_in("nl", Some(dutch), "xNiB/O").unwrap();
+    assert_eq!(locale, "nl");
+    assert_eq!(found.text.as_deref(), Some("Aanbevolen"));
     for key in keys {
         let (locale, found) =
-            message_in("de", Some(german), key).unwrap_or_else(|| panic!("{key} resolves"));
+            message_in("nl", Some(dutch), key).unwrap_or_else(|| panic!("{key} resolves"));
         assert_eq!(locale, DEFAULT_LOCALE, "{key}");
         assert!(std::ptr::eq(found, en_us().get(key).unwrap()), "{key}");
     }
-    let (_, daily) = message_in("de", Some(german), "a05zGh").unwrap();
+    let (_, daily) = message_in("nl", Some(dutch), "a05zGh").unwrap();
     assert_eq!(daily.text.as_deref(), Some("Daily deals"));
-    // The pinned German catalogs, when present, lack them too.
-    if let Some(pinned) = every_catalog("de") {
+    // The pinned Dutch catalogs, when present, lack them too.
+    if let Some(pinned) = every_catalog("nl") {
         assert!(pinned.get("a05zGh").is_none());
         assert_eq!(
-            message_in("de", Some(pinned), "a05zGh").unwrap().0,
+            message_in("nl", Some(pinned), "a05zGh").unwrap().0,
             DEFAULT_LOCALE
         );
     }
@@ -422,12 +423,13 @@ fn the_current_locale_switches_and_falls_back() {
     judge_lookups();
     assert_eq!(number(1234.5), "1.234,5");
     assert_eq!(localized_locale_name("de"), "Deutsch");
-    // A key the locale lacks comes from en-US.
+    // A key neither the locale nor its own messages have comes from en-US.
     let mut missing = None;
     en_us().each_message(|key, message| {
         if missing.is_none()
             && let Some(text) = &message.text
             && catalog("de").unwrap().get(key).is_none()
+            && own("de").is_none_or(|own| own.get(key).is_none())
         {
             missing = Some((key.to_owned(), text.clone()));
         }
@@ -819,11 +821,11 @@ fn own_messages_have_the_form_of_the_official_ones() {
     assert!(own::read("a.b c").is_err());
 }
 
-/// The own messages of a language: every one in Turkish, none that English lacks, each with the values and tags of the
-/// English one, and with its plural forms.
+/// The own messages of a language: every one is there, none that English lacks, each with the values and tags of the
+/// English one, and with the plural forms the language has.
 #[test]
 fn own_messages_say_the_same_in_every_language() {
-    fn names(nodes: &[Node], out: &mut std::collections::BTreeSet<String>) {
+    fn names(locale: &str, nodes: &[Node], out: &mut std::collections::BTreeSet<String>) {
         for node in nodes {
             match node {
                 Node::Text(_) | Node::Pound => {}
@@ -833,19 +835,25 @@ fn own_messages_say_the_same_in_every_language() {
                 Node::Select(name, options) | Node::Plural { name, options, .. } => {
                     let mut forms: Vec<&str> = options.iter().map(|(form, _)| &**form).collect();
                     forms.sort_unstable();
+                    // Russian counts in four forms where English has two.
+                    if locale == "ru" && matches!(node, Node::Plural { .. }) && forms.contains(&"one") {
+                        let more = ["few", "many"];
+                        assert!(more.iter().all(|form| forms.contains(form)), "{name}: only {forms:?}");
+                        forms.retain(|form| !more.contains(form));
+                    }
                     out.insert(format!("{name}: {}", forms.join(", ")));
-                    options.iter().for_each(|(_, nodes)| names(nodes, out));
+                    options.iter().for_each(|(_, nodes)| names(locale, nodes, out));
                 }
                 Node::Tag { name, children, .. } => {
                     out.insert(format!("<{name}>"));
-                    names(children, out);
+                    names(locale, children, out);
                 }
             }
         }
     }
-    let of = |message: &Message| {
+    let of = |locale: &str, message: &Message| {
         let mut out = std::collections::BTreeSet::new();
-        names(&message.nodes, &mut out);
+        names(locale, &message.nodes, &mut out);
         out
     };
     let english: serde_json::Map<String, serde_json::Value> = serde_json::from_str(OWN_EN_US_JSON).unwrap();
@@ -856,17 +864,17 @@ fn own_messages_say_the_same_in_every_language() {
         let catalog = own(locale).unwrap();
         for key in english.keys() {
             match catalog.get(key) {
-                Some(message) if of(message) != of(en_us().get(key).unwrap()) => {
+                Some(message) if of(locale, message) != of(DEFAULT_LOCALE, en_us().get(key).unwrap()) => {
                     wrong.push(format!("{locale} {key}: other values or tags"));
                 }
-                None if *locale == "tr" => wrong.push(format!("{locale} {key}: missing")),
-                _ => {}
+                None => wrong.push(format!("{locale} {key}: missing")),
+                Some(_) => {}
             }
         }
         catalog.each_message(|key, message| {
             if own::official(key) {
                 match en_us().get(key) {
-                    Some(english) if of(message) == of(english) => {}
+                    Some(english) if of(locale, message) == of(DEFAULT_LOCALE, english) => {}
                     Some(_) => wrong.push(format!("{locale} {key}: other values or tags")),
                     None => wrong.push(format!("{locale} {key}: no official message")),
                 }
@@ -874,6 +882,34 @@ fn own_messages_say_the_same_in_every_language() {
                 wrong.push(format!("{locale} {key}: not in English"));
             }
         });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A text that reads as in English is listed in `data/tests/own-same.txt`: names, codecs, words both languages have.
+#[test]
+fn own_messages_are_not_left_in_english() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/data/own/");
+    let read = |file: &str| std::fs::read_to_string(format!("{folder}{file}")).unwrap();
+    let english = read("en-US.txt");
+    let english: HashMap<_, _> = own::read(&english).unwrap().into_iter().collect();
+    let same: std::collections::HashSet<&str> = include_str!("../data/tests/own-same.txt").lines().collect();
+    let words = |text: &str| {
+        let mut inside = 0;
+        let outside = text.chars().map(|letter| {
+            inside += i32::from(letter == '{') - i32::from(letter == '}');
+            if inside == 0 { letter } else { ' ' }
+        });
+        let outside: String = outside.collect();
+        outside.split(|letter: char| !letter.is_alphabetic()).any(|word| word.len() > 1)
+    };
+    let mut wrong = Vec::new();
+    for Own { locale, .. } in OWN {
+        for (key, text) in own::read(&read(&format!("{locale}.txt"))).unwrap() {
+            if english.get(key) == Some(&text) && words(text) && !same.contains(text) {
+                wrong.push(format!("{locale} {key}: {text}"));
+            }
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -894,10 +930,10 @@ fn own_messages_stand_beside_the_official_ones() {
     }
     // Without the official catalog of the language, by its text and by its key.
     assert_eq!(resolve("Update channel", "tr", None), Resolved::One("Güncelleme kanalı"));
-    assert_eq!(resolve("Update channel", "de", None), Resolved::One("Update channel"));
+    assert_eq!(resolve("Update channel", "it", None), Resolved::One("Update channel"));
     let (locale, _, message) = entry_in("tr", None, "splash.starting").unwrap();
     assert_eq!((locale, message.text.as_deref()), ("tr", Some("Başlatılıyor…")));
-    let (locale, _, message) = entry_in("de", None, "splash.starting").unwrap();
+    let (locale, _, message) = entry_in("it", None, "splash.starting").unwrap();
     assert_eq!((locale, message.text.as_deref()), (DEFAULT_LOCALE, Some("Starting…")));
     // An official message its language lacks, by its text and by its key.
     assert_eq!(resolve("View Poll", "tr", None), Resolved::One("Anketi Görüntüle"));

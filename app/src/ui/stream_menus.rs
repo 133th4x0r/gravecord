@@ -744,7 +744,7 @@ impl Root {
             rows.push(match row {
                 CameraRow::Devices => go_live::caret_row_with(
                     CAMERA_ROW,
-                    dc_intl::tr("Camera"),
+                    dc_intl::t("F122Gz"),
                     devices
                         .iter()
                         .find(|device| Some(&device.id) == chosen.as_ref())

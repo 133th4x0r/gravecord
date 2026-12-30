@@ -4191,7 +4191,7 @@ pub(super) fn overlay_user_items(facts: &UserFacts, has_guild_channel: bool) -> 
         if let Some(voice) = facts.server_voice {
             if voice.can_mute {
                 moderation.push(
-                    Row::new(Act::ServerMute, dc_intl::tr("Server Mute"))
+                    Row::new(Act::ServerMute, dc_intl::t("e9e9Ua"))
                         .check(voice.mute)
                         .danger(),
                 );
@@ -4443,7 +4443,7 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
             if let Some(voice) = facts.server_voice {
                 if voice.can_mute {
                     moderation.push(
-                        Row::new(Act::ServerMute, dc_intl::tr("Server Mute"))
+                        Row::new(Act::ServerMute, dc_intl::t("e9e9Ua"))
                             .check(voice.mute)
                             .danger(),
                     );

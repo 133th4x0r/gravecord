@@ -1196,7 +1196,7 @@ impl Root {
                 ))
             })
             .when(self.stores.has_friends(), |header| {
-                header.child(tab("friends-all", dc_intl::tr("All"), FriendsTab::All))
+                header.child(tab("friends-all", dc_intl::t("PfjFjR"), FriendsTab::All))
             })
             .children(implicit_tab)
             .when(self.has_pending(), |this| {

@@ -325,7 +325,7 @@ impl Root {
                 items.push(self.vc_panel_device_selector(
                     "vc-panel-camera-dev",
                     Picker::Camera,
-                    settings.show_video_device_header.then_some(dc_intl::tr("Camera")),
+                    settings.show_video_device_header.then_some(dc_intl::t("F122Gz")),
                     current_label,
                     list,
                     cx,

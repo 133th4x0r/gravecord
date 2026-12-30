@@ -1468,7 +1468,7 @@ impl Root {
                                                         600.,
                                                         "--text-feedback-positive",
                                                     )
-                                                    .child(dc_intl::tr("Active")),
+                                                    .child(dc_intl::t("word.active")),
                                                 ),
                                         )
                                     })
@@ -3878,7 +3878,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--status-positive"))
-                                    .child(dc_intl::tr("Active")),
+                                    .child(dc_intl::t("word.active")),
                             ),
                     )
                     .when(can_manage, |row| {

@@ -205,7 +205,7 @@ impl Root {
                     dc_intl::t("6QK4H+")
                 }
             } else if use_server_mute {
-                dc_intl::tr("Server Mute")
+                dc_intl::t("e9e9Ua")
             } else {
                 dc_intl::t("w4m945")
             };

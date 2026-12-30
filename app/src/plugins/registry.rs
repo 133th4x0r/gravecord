@@ -559,8 +559,8 @@ const RPC_EDITOR_FIELDS: &[ListField] = &[
 const GHOSTED_INACTIVE_TIMES: &[(&str, Lit)] = &[
     ("Never expire", Lit::Int(0)),
     ("1 Day", Lit::Int(86_400_000)),
-    ("3 Days", Lit::Int(259_200_000)),
-    ("1 Week", Lit::Int(604_800_000)),
+    ("word.3-days", Lit::Int(259_200_000)),
+    ("word.1-week", Lit::Int(604_800_000)),
     ("1 Month", Lit::Int(2_592_000_000)),
 ];
 
@@ -728,7 +728,7 @@ const DOUBLE_CLICK_OWN_ACTIONS: &[(&str, Lit)] = &[
     ("Delete", Lit::Str("DELETE")),
     ("Reply", Lit::Str("REPLY")),
     ("Edit", Lit::Str("EDIT")),
-    ("Quote", Lit::Str("QUOTE")),
+    ("word.quote", Lit::Str("QUOTE")),
     ("Copy Content", Lit::Str("COPY_CONTENT")),
     ("Copy Link", Lit::Str("COPY_LINK")),
     ("Copy ID", Lit::Str("COPY_ID")),
@@ -742,7 +742,7 @@ const DOUBLE_CLICK_OTHERS_ACTIONS: &[(&str, Lit)] = &[
     ("None", Lit::Str("NONE")),
     ("Delete", Lit::Str("DELETE")),
     ("Reply", Lit::Str("REPLY")),
-    ("Quote", Lit::Str("QUOTE")),
+    ("word.quote", Lit::Str("QUOTE")),
     ("Copy Content", Lit::Str("COPY_CONTENT")),
     ("Copy Link", Lit::Str("COPY_LINK")),
     ("Copy ID", Lit::Str("COPY_ID")),
@@ -1186,7 +1186,7 @@ const URL_PATTERN_FIELDS: &[ListField] = &[
     },
     ListField {
         key: "color",
-        label: "Color",
+        label: "word.color",
         description: "Hex highlight color (#RRGGBB).",
         kind: ListFieldKind::Text {
             default: "#eb7396",
@@ -1318,14 +1318,14 @@ const QUESTIFY_BUTTON_ACTION_OPTIONS: &[(&str, Lit)] = &[
     ("Open Quests", Lit::Str("open-quests")),
     ("Context Menu", Lit::Str("context-menu")),
     ("Plugin Settings", Lit::Str("plugin-settings")),
-    ("Nothing", Lit::Str("nothing")),
+    ("word.nothing", Lit::Str("nothing")),
 ];
 
 const QUESTIFY_FETCH_INTERVAL_OPTIONS: &[(&str, Lit)] = &[
-    ("Disabled", Lit::Int(0)),
+    ("word.disabled", Lit::Int(0)),
     ("30 Minutes", Lit::Int(1800)),
     ("45 Minutes", Lit::Int(2700)),
-    ("1 Hour", Lit::Int(3600)),
+    ("word.1-hour", Lit::Int(3600)),
     ("3 Hours", Lit::Int(10800)),
     ("6 Hours", Lit::Int(21600)),
     ("12 Hours", Lit::Int(43200)),
@@ -5356,7 +5356,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Query", Lit::Str("query")),
                         ("Param", Lit::Str("param")),
                         ("Fake Link", Lit::Str("fakelink")),
-                        ("Embed", Lit::Str("embed")),
+                        ("word.embed", Lit::Str("embed")),
                     ],
                     default: 0,
                 },
@@ -5920,7 +5920,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "location",
-                label: "Location",
+                label: "word.location",
                 description: "Where to show the game activity toggle button",
                 kind: Kind::Select {
                     options: &[
@@ -6335,7 +6335,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "embed",
-                label: "Embed",
+                label: "word.embed",
                 description: "Allow link embeds instead of wrapping the URL in angle brackets.",
                 kind: Kind::Switch { default: true },
             },
@@ -7152,7 +7152,7 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "The word before the time",
                 kind: Kind::Select {
                     options: &[
-                        ("Active", Lit::Str("Active")),
+                        ("word.active", Lit::Str("Active")),
                         ("Last seen", Lit::Str("Last seen")),
                         ("Online", Lit::Str("Online")),
                     ],
@@ -10139,7 +10139,7 @@ pub(crate) const DEFS: &[Def] = &[
                     options: &[
                         ("Follow NoReplyMention plugin (if enabled)", Lit::Int(2)),
                         ("Enabled", Lit::Int(1)),
-                        ("Disabled", Lit::Int(0)),
+                        ("word.disabled", Lit::Int(0)),
                     ],
                     default: 0,
                 },
@@ -11638,7 +11638,7 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Show a language icon badge in the code block header.",
                 kind: Kind::Select {
                     options: &[
-                        ("Disabled", Lit::Str("DISABLED")),
+                        ("word.disabled", Lit::Str("DISABLED")),
                         ("Monochrome", Lit::Str("GREYSCALE")),
                         ("Colored", Lit::Str("COLOR")),
                     ],
@@ -12752,7 +12752,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Away", Lit::Str("away")),
                         ("Invisible", Lit::Str("invisible")),
                         ("Offline (Disconnect Steam Chat)", Lit::Str("offline")),
-                        ("Disabled", Lit::Str("none")),
+                        ("word.disabled", Lit::Str("none")),
                     ],
                     default: 0,
                 },
@@ -12767,7 +12767,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Away", Lit::Str("away")),
                         ("Invisible", Lit::Str("invisible")),
                         ("Offline (Disconnect Steam Chat)", Lit::Str("offline")),
-                        ("Disabled", Lit::Str("none")),
+                        ("word.disabled", Lit::Str("none")),
                     ],
                     default: 1,
                 },
@@ -12782,7 +12782,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Away", Lit::Str("away")),
                         ("Invisible", Lit::Str("invisible")),
                         ("Offline (Disconnect Steam Chat)", Lit::Str("offline")),
-                        ("Disabled", Lit::Str("none")),
+                        ("word.disabled", Lit::Str("none")),
                     ],
                     default: 4,
                 },
@@ -12797,7 +12797,7 @@ pub(crate) const DEFS: &[Def] = &[
                         ("Away", Lit::Str("away")),
                         ("Invisible", Lit::Str("invisible")),
                         ("Offline (Disconnect Steam Chat)", Lit::Str("offline")),
-                        ("Disabled", Lit::Str("none")),
+                        ("word.disabled", Lit::Str("none")),
                     ],
                     default: 2,
                 },
@@ -14049,7 +14049,7 @@ pub(crate) const DEFS: &[Def] = &[
             },
             Setting {
                 key: "camera",
-                label: "Camera",
+                label: "word.camera",
                 description: "Show a camera selector",
                 kind: Kind::Switch { default: false },
             },
@@ -14496,7 +14496,7 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[
             Setting {
                 key: "embed",
-                label: "Embed",
+                label: "word.embed",
                 description: "Display transcription directly in the voice message attachment instead of a modal.",
                 kind: Kind::Switch { default: false },
             },
@@ -14520,7 +14520,7 @@ pub(crate) const DEFS: &[Def] = &[
                             "Base (Recommended)",
                             Lit::Str("onnx-community/whisper-base"),
                         ),
-                        ("Small", Lit::Str("onnx-community/whisper-small")),
+                        ("word.small", Lit::Str("onnx-community/whisper-small")),
                         (
                             "Large v3 Turbo (Best accuracy, GPU recommended)",
                             Lit::Str("onnx-community/whisper-large-v3-turbo"),

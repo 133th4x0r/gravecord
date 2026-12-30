@@ -145,7 +145,7 @@ impl Root {
             items.push(Item::Separator);
         }
         items.push(Item::Entry(
-            dc_intl::tr("Quote"),
+            dc_intl::t("word.quote"),
             "plugin_quote",
             Action::PluginQuote,
             false,

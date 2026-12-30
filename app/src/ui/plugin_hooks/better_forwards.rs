@@ -133,7 +133,7 @@ fn sub_embeds(message: &Message) -> Vec<(String, Vec<SubEmbed>)> {
                 tags.push((id, dc_intl::tr("Embed + Video").to_owned(), true));
                 id += 1;
             } else {
-                tags.push((id, dc_intl::tr("Embed").to_owned(), true));
+                tags.push((id, dc_intl::t("word.embed").to_owned(), true));
                 id += 1;
             }
             (title, tags)

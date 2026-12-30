@@ -148,7 +148,7 @@ pub(super) fn plus_label_in(state: &State, recording: bool) -> Option<&'static s
         return None;
     }
     Some(if recording {
-        dc_intl::tr("Stop Recording")
+        dc_intl::t("word.stop-recording")
     } else {
         dc_intl::tr("Start Recording")
     })

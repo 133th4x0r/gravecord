@@ -259,8 +259,8 @@ fn option_text(name: &'static str) -> SharedString {
 
 /// Whether `text` or its message in the chosen language has `query` in it, ignoring case.
 fn reads(text: &'static str, query: &str) -> bool {
-    text.to_lowercase().contains(&query.to_lowercase())
-        || dc_intl::lowercase(dc_intl::tr(text)).contains(&dc_intl::lowercase(query))
+    plugins::word_in_english(text).to_lowercase().contains(&query.to_lowercase())
+        || dc_intl::lowercase(plugins::word(text)).contains(&dc_intl::lowercase(query))
 }
 
 /// What a plugin's card, tags and settings say in the chosen language, in small letters and a line each. Every frame
@@ -317,7 +317,7 @@ fn matches(def: &Def, query: &str) -> bool {
         || def.authors.iter().any(|author| found(author))
         || plugins::tags_for(def.id)
             .iter()
-            .any(|tag| found(tag.label()))
+            .any(|tag| found(plugins::word_in_english(tag.label())))
         || def
             .settings
             .iter()
@@ -1024,7 +1024,7 @@ impl Root {
                                         .gap(px(4.))
                                         .text_size(px(12.))
                                         .text_color(color("--text-strong"))
-                                        .child(dc_intl::tr(tag.label()))
+                                        .child(plugins::word(tag.label()))
                                         .child(mask_icon("settings_close", 10., "--text-muted"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_plugin_tag(tag, cx);
@@ -1209,7 +1209,7 @@ impl Root {
                                         .text_size(px(15.))
                                         .line_height(px(20.))
                                         .text_color(color("--text-strong"))
-                                        .child(dc_intl::tr(tag.label())),
+                                        .child(plugins::word(tag.label())),
                                 )
                                 .child(
                                     div()

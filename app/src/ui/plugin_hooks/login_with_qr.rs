@@ -693,7 +693,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--status-positive"))
-                                .child(dc_intl::tr("You're in!")),
+                                .child(dc_intl::t("HbwTOZ")),
                         )
                         .child(
                             div()
