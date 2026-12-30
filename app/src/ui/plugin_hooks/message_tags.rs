@@ -143,6 +143,10 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 impl Root {
     /// `/tags` and a command per tag, while the plugin is on.
     pub(in crate::ui) fn message_tags_commands(&self, tags_index: u16) -> Vec<Cmd> {
@@ -295,7 +299,7 @@ impl Root {
         cx.notify();
     }
 
-    fn close_tag_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_tag_dialog(&mut self, cx: &mut Context<Self>) {
         DIALOG.with(|dialog| dialog.borrow_mut().take());
         cx.notify();
     }

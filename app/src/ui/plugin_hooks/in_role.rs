@@ -6,7 +6,7 @@ use super::super::{Root, avatar_source, color, icon, modal};
 use crate::plugins::State;
 use dc_state::Id;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, img, prelude::*, px};
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
 
 const ID: &str = "InRole";
 
@@ -17,10 +17,12 @@ struct DialogState {
     members: Vec<Id>,
 }
 
-static DIALOG: OnceLock<Mutex<Option<DialogState>>> = OnceLock::new();
+thread_local! {
+    static DIALOG: RefCell<Option<DialogState>> = const { RefCell::new(None) };
+}
 
-fn dialog_slot() -> &'static Mutex<Option<DialogState>> {
-    DIALOG.get_or_init(|| Mutex::new(None))
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
 }
 
 pub(super) fn is_enabled_in(state: &State) -> bool {
@@ -32,10 +34,7 @@ pub(in crate::ui) fn is_enabled() -> bool {
 }
 
 pub(in crate::ui) fn close() -> bool {
-    let Ok(mut slot) = dialog_slot().lock() else {
-        return false;
-    };
-    slot.take().is_some()
+    DIALOG.take().is_some()
 }
 
 pub(in crate::ui) fn members_in_role(
@@ -107,18 +106,16 @@ impl Root {
             return;
         }
         let members = members_in_role(&self.stores, guild_id, role_id);
-        if let Ok(mut slot) = dialog_slot().lock() {
-            *slot = Some(DialogState {
-                guild_id,
-                role_id,
-                members,
-            });
-        }
+        DIALOG.set(Some(DialogState {
+            guild_id,
+            role_id,
+            members,
+        }));
         cx.notify();
     }
 
     pub(in crate::ui) fn in_role_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let current = dialog_slot().lock().ok()?.clone()?;
+        let current = DIALOG.with_borrow(Clone::clone)?;
         let guild = self.stores.guild(current.guild_id);
         let role_name = guild
             .and_then(|g| g.roles.get(&current.role_id))

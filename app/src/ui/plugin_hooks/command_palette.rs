@@ -88,7 +88,7 @@ pub(in crate::ui) fn editors() -> Vec<Entity<Editor>> {
     })
 }
 
-fn close_modal() {
+pub(super) fn close_modal() {
     HOLDER.with(|h| h.borrow_mut().modal = None);
 }
 

@@ -348,6 +348,7 @@ hidden ui/copy_combo.rs fn build_version_copy_text
 hidden ui/deep_link_route.rs Outcome::Opened
 hidden ui/full_profile_recent.rs const EMPTY_PLATFORMS
 hidden ui/plugin_hooks.rs const IMAGE_SEARCH_ALL
+hidden ui/plugin_hooks/dialogs.rs Dialog.id
 hidden ui/plugin_hooks/edit_users.rs const TAGS
 hidden ui/plugin_hooks/greet_sticker_picker.rs const NAMES
 hidden ui/plugin_hooks/greet_sticker_picker.rs fn greet_picker_run

@@ -71,6 +71,19 @@ thread_local! {
     static ADD_LINK_EDITOR: RefCell<Option<Entity<Editor>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    SPOTLIGHT.with_borrow(|spotlight| spotlight.manager.open)
+}
+
+/// Goes back from adding a song, else closes the dialog.
+pub(super) fn close() {
+    SPOTLIGHT.with_borrow_mut(|spotlight| {
+        if !std::mem::take(&mut spotlight.manager.add_open) {
+            spotlight.manager.open = false;
+        }
+    });
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }

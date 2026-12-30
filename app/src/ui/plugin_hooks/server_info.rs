@@ -88,6 +88,10 @@ thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    OPEN.with_borrow(Option::is_some)
+}
+
 /// `getGuildAcronym`: the first letter of every word, punctuation kept.
 pub(super) fn acronym(name: &str) -> String {
     name.replace("'s ", " ")
@@ -162,7 +166,7 @@ impl Root {
         cx.notify();
     }
 
-    fn server_info_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn server_info_close(&mut self, cx: &mut Context<Self>) {
         OPEN.with(|open| open.borrow_mut().take());
         cx.notify();
     }

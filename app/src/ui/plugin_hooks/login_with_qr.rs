@@ -80,6 +80,10 @@ thread_local! {
     static MANUAL_EDITOR: RefCell<Option<Entity<Editor>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.phase != ModalPhase::Closed)
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }
@@ -184,7 +188,7 @@ impl Root {
         cx.notify();
     }
 
-    fn close_qr_modal(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_qr_modal(&mut self, cx: &mut Context<Self>) {
         let cancel_tok = STATE.with(|s| {
             let mut st = s.borrow_mut();
             let cancel = if matches!(st.phase, ModalPhase::Verify) {

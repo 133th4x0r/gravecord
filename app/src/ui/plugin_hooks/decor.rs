@@ -85,6 +85,10 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.dialog.is_some())
+}
+
 fn with<R>(read: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|state| read(&mut state.borrow_mut()))
 }
@@ -356,7 +360,7 @@ impl Root {
         );
     }
 
-    fn decor_open_change(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn decor_open_change(&mut self, cx: &mut Context<Self>) {
         let api = config().api();
         let _ = self.requests.send(Request::FetchPublicJson {
             key: format!("{KEY}presets"),
@@ -418,7 +422,7 @@ impl Root {
         cx.notify();
     }
 
-    fn decor_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn decor_close(&mut self, cx: &mut Context<Self>) {
         with(|state| state.dialog = None);
         cx.notify();
     }

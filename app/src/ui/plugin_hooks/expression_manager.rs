@@ -72,6 +72,17 @@ thread_local! {
     static PENDING_EDIT: RefCell<Option<(Id, Id)>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    CONFIRM.with_borrow(Option::is_some) || CLONE.with_borrow(Option::is_some)
+}
+
+/// Closes the question over the dialog, else the dialog.
+pub(super) fn close() {
+    if CONFIRM.take().is_none() {
+        CLONE.take();
+    }
+}
+
 /// What an emoji's picture may take to download.
 const MAX_EMOJI_DOWNLOAD: usize = 8 * 1024 * 1024;
 
@@ -592,7 +603,7 @@ impl Root {
             .map(|(_, _, format)| *format)
     }
 
-    fn em_open_clone(&mut self, sticker: Id, format: u64, cx: &mut Context<Self>) {
+    pub(super) fn em_open_clone(&mut self, sticker: Id, format: u64, cx: &mut Context<Self>) {
         let known = self.stores.stickers.sticker(sticker).cloned();
         let name = known
             .as_ref()

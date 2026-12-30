@@ -106,6 +106,18 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.dialog.is_some())
+}
+
+pub(super) fn close() {
+    STATE.with_borrow_mut(|state| {
+        if matches!(state.dialog.take(), Some(Dialog::Transcription { .. })) {
+            state.jobs.remove(MODAL);
+        }
+    });
+}
+
 fn with<R>(read: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|state| read(&mut state.borrow_mut()))
 }
@@ -413,7 +425,12 @@ impl Root {
             })
     }
 
-    fn transcriber_open_options(&self, key: String, url: String, cx: &mut Context<Self>) {
+    pub(super) fn transcriber_open_options(
+        &self,
+        key: String,
+        url: String,
+        cx: &mut Context<Self>,
+    ) {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_single_line(true);

@@ -29,6 +29,15 @@ thread_local! {
     static UI: RefCell<ManagerUi> = RefCell::new(ManagerUi::default());
 }
 
+pub(super) fn is_open() -> bool {
+    UI.with_borrow(|ui| ui.modal_open)
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn show() {
+    UI.with_borrow_mut(|ui| ui.modal_open = true);
+}
+
 fn read_in(state: &State) -> bool {
     state.is_on(ID)
 }

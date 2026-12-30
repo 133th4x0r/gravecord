@@ -70,6 +70,10 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
 fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugin_on!("ClipUpload")
 }
@@ -190,7 +194,7 @@ impl Root {
         cx.notify();
     }
 
-    fn clip_upload_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clip_upload_close(&mut self, cx: &mut Context<Self>) {
         let old = DIALOG.with(|dialog| dialog.borrow_mut().take());
         // An upload under way keeps its copy until it is answered.
         if let Some(old) = old

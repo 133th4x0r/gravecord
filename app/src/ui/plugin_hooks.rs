@@ -45,6 +45,7 @@ mod dataset_cache;
 pub(in crate::ui) mod dearrow;
 pub(in crate::ui) mod declutter;
 pub(in crate::ui) mod decode_base64;
+pub(in crate::ui) mod dialogs;
 pub(in crate::ui) mod discord_dev_banner;
 pub(in crate::ui) mod drag_favorite_emotes;
 pub(in crate::ui) mod draft_navigator;
@@ -276,7 +277,7 @@ pub(in crate::ui) use message_logger::{
 };
 pub(in crate::ui) mod message_logger_enhanced;
 pub(in crate::ui) use message_logger_enhanced::{
-    IMAGE_PREFIX as MLE_IMAGE_PREFIX, message_logger_enhanced_on, message_logger_enhanced_view_open,
+    IMAGE_PREFIX as MLE_IMAGE_PREFIX, message_logger_enhanced_on,
 };
 mod message_peek;
 pub(in crate::ui) mod message_pronouns;

@@ -116,6 +116,14 @@ pub(in crate::ui) struct State {
     ticking: bool,
 }
 
+/// The dialog that sets, changes or asks for the PIN over the app; the lock screen is not one.
+pub(super) fn is_open(root: &Root) -> bool {
+    root.passcode
+        .entry
+        .as_ref()
+        .is_some_and(|entry| !matches!(entry.purpose, Purpose::Unlock))
+}
+
 /// `m:ss`, rounded up, so the last second reads 0:01.
 fn clock(ms: u64) -> String {
     let seconds = ms.div_ceil(1000);
@@ -764,10 +772,6 @@ impl Root {
                     .into_any_element(),
             ]))
             .into_any_element()
-    }
-
-    pub(in crate::ui) fn passcode_dialog_open(&self) -> bool {
-        self.passcode.entry.is_some()
     }
 
     /// The dialog that sets, changes or asks for the PIN over the app.

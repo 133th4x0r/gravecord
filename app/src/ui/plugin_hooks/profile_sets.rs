@@ -33,6 +33,10 @@ thread_local! {
     static UI: RefCell<SetsUi> = RefCell::new(SetsUi::default());
 }
 
+pub(super) fn is_open() -> bool {
+    UI.with_borrow(|ui| ui.prompt.is_some())
+}
+
 fn read_avatar_size(state: &State) -> Option<f32> {
     if !state.is_on(ID) {
         return None;

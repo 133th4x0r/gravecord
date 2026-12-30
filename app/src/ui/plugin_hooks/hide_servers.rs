@@ -25,6 +25,19 @@ thread_local! {
     static MODAL_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(super) fn is_open() -> bool {
+    MODAL_OPEN.get()
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn show() {
+    MODAL_OPEN.set(true);
+}
+
+pub(super) fn close() {
+    MODAL_OPEN.set(false);
+}
+
 pub(super) fn read_show_indicator(state: &State) -> Option<bool> {
     state
         .is_on(ID)

@@ -67,6 +67,15 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.modal_open)
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn show() {
+    STATE.with_borrow_mut(|state| state.modal_open = true);
+}
+
 pub(super) fn note_provider_outcome(body: &Value, fallback: TranslateProvider) {
     let provider = body["provider"]
         .as_str()

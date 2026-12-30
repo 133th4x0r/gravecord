@@ -71,6 +71,10 @@ thread_local! {
     static STATE: RefCell<RdbState> = RefCell::new(RdbState::default());
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.modal.is_some() || state.confirm_delete_id.is_some())
+}
+
 fn read_in(state: &State) -> Option<Cfg> {
     if !state.is_on(ID) {
         return None;

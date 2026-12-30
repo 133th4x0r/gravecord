@@ -2103,29 +2103,20 @@ pub(in crate::ui) fn message_logger_enhanced_on() -> bool {
     on()
 }
 
-/// The log view is open (a modal for the key layer).
-pub(in crate::ui) fn message_logger_enhanced_view_open() -> bool {
-    KEPT.with(|kept| kept.borrow().view.is_some()) && on()
+pub(super) fn is_open() -> bool {
+    KEPT.with_borrow(|kept| kept.view.is_some())
 }
 
-impl Root {
-    /// Escape closes what the log view has open on top first: the row menu, the question, then the view.
-    pub(in crate::ui) fn message_logger_enhanced_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = KEPT.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            let Some(view) = kept.view.as_mut() else {
-                return false;
-            };
-            if view.menu.take().is_none() && view.confirm.take().is_none() {
-                kept.view = None;
-            }
-            true
-        });
-        if closed {
-            cx.notify();
+/// Closes the row menu, else the question, else the view.
+pub(super) fn close() {
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(view) = kept.view.as_mut()
+            && view.menu.take().is_none()
+            && view.confirm.take().is_none()
+        {
+            kept.view = None;
         }
-        closed
-    }
+    });
 }
 
 /// What the view's list is drawn from.

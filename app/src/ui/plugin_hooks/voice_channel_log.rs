@@ -33,6 +33,10 @@ thread_local! {
     static STATE: RefCell<LogState> = RefCell::new(LogState::default());
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.modal_channel.is_some())
+}
+
 fn read_in(state: &State) -> Option<(LogFilters, String, f32)> {
     if !state.is_on(ID) {
         return None;

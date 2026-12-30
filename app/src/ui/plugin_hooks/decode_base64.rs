@@ -19,6 +19,10 @@ thread_local! {
     static OPEN: RefCell<Option<OpenDialog>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    OPEN.with_borrow(Option::is_some)
+}
+
 fn on_in(state: &State) -> bool {
     state.is_on(ID)
 }

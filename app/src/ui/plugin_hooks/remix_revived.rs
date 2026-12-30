@@ -112,6 +112,14 @@ thread_local! {
     static COLOR_EDITOR: RefCell<Option<Entity<Editor>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    REMIX.with_borrow(|remix| remix.open)
+}
+
+pub(super) fn close() {
+    REMIX.with_borrow_mut(|remix| remix.open = false);
+}
+
 pub(in crate::ui) fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::with(|s| s.is_on(ID))
 }

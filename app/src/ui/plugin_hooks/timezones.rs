@@ -59,6 +59,10 @@ thread_local! {
     static STATE: RefCell<TzState> = RefCell::new(TzState::default());
 }
 
+pub(super) fn is_open() -> bool {
+    STATE.with_borrow(|state| state.dialog.is_some())
+}
+
 fn read_in(state: &State) -> Option<Cfg> {
     if !state.is_on(ID) {
         return None;

@@ -2574,6 +2574,7 @@ pub struct Root {
     soundboard_echo: soundboard_echo::SoundboardEchoState,
     badge_modal: Option<badge_modal::BadgeModal>,
     plugin_friendship_rank_modal: Option<plugin_hooks::friendship_ranks::RankModal>,
+    plugin_dialogs: plugin_hooks::dialogs::Shown,
     plugin_window_title: Option<String>,
     /// The application storefront modal (module 719847, `app_storefront`).
     app_storefront: Option<app_storefront::Open>,
@@ -3476,6 +3477,7 @@ impl Root {
             soundboard_echo: Default::default(),
             badge_modal: None,
             plugin_friendship_rank_modal: None,
+            plugin_dialogs: Default::default(),
             plugin_window_title: None,
             app_storefront: None,
             frames_announcement: false,
@@ -23100,28 +23102,9 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.passcode_escape(window, cx)
-                        || this.draft_navigator_escape(cx)
-                        || this.scheduled_messages_escape(cx)
-                        || plugin_hooks::gif_collections::close_modal()
-                        || plugin_hooks::decode_base64::close()
-                        || plugin_hooks::view_raw::close()
-                        || plugin_hooks::custom_user_colors::close()
-                        || plugin_hooks::duplicate_category::close()
-                        || plugin_hooks::edit_users::close()
+                    && (this.plugin_dialog_escape(window, cx)
                         || plugin_hooks::find_reply::close()
-                        || plugin_hooks::in_role::close()
-                        || plugin_hooks::ghosted::close_modal()
-                        || plugin_hooks::voice_channel_log::close_modal()
-                        || plugin_hooks::better_sessions::close_rename()
-                        || plugin_hooks::custom_folder_icons::close_modal()
-                        || plugin_hooks::equicord_toolbox::close()
-                        || plugin_hooks::new_plugins_manager::close_modal()
-                        || plugin_hooks::profile_sets::close_modal()
-                        || plugin_hooks::invisible_chat::close_modals()
-                        || plugin_hooks::timezones::close_modal()
-                        || plugin_hooks::translate::close_modal()
-                        || plugin_hooks::review_db::close())
+                        || plugin_hooks::equicord_toolbox::close())
                 {
                     cx.stop_propagation();
                     return;
@@ -23436,10 +23419,6 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.screen_recorder_escape(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
                 if keys.key == "escape" && this.overlay_survey.take().is_some() {
                     cx.notify();
                     cx.stop_propagation();
@@ -23716,10 +23695,7 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    // Not in the pinned client: MessageLoggerEnhanced's log view, over the rest
-                    // (`plugin_hooks/message_logger_enhanced.rs`).
-                    && (this.message_logger_enhanced_escape(cx)
-                        || this.oauth_escape(cx)
+                    && (this.oauth_escape(cx)
                         || this.now_playing_escape(cx)
                         || this.activity_dialog_escape(cx)
                         || this.activity_shelf_escape(cx))
@@ -24972,8 +24948,6 @@ impl Render for Root {
             .children(self.leaving_modal(cx))
             .children(self.voice_dialog_layer(cx))
             .children(self.pin_modal(cx))
-            // Not in the pinned client: SendTimestamps' Timestamp Picker (`plugin_hooks/send_timestamps.rs`).
-            .children(self.send_timestamps_modal(cx))
             .children(self.voice_discard_modal(cx))
             .children(
                 self.layer_of(self.layer_views.too_long, None, |this| this.too_long_modal(cx))
@@ -25040,61 +25014,10 @@ impl Render for Root {
             .children(self.mentions_filter_layer(cx))
             .children(self.friend_menu_layer(cx))
             .children(self.remove_friend_modal(cx))
-            // Not in the pinned client: ServerInfo's dialog (`plugin_hooks/server_info.rs`).
-            .children(self.server_info_layer(cx))
-            // Not in the pinned client: MessageTags' tag dialog (`plugin_hooks/message_tags.rs`).
-            .children(self.message_tags_dialog(window, cx))
-            // Not in the pinned client: VoiceMessages' dialog (`plugin_hooks/voice_messages.rs`).
-            .children(self.voice_messages_dialog(cx))
-            // Not in the pinned client: ClipUpload's dialog (`plugin_hooks/clip_upload.rs`).
-            .children(self.clip_upload_dialog(cx))
-            // Not in the pinned client: ScreenRecorder's source picker (`plugin_hooks/screen_recorder.rs`).
-            .children(self.screen_recorder_dialog(cx))
-            // Not in the pinned client: HideServers' modal (`plugin_hooks/hide_servers.rs`).
-            .children(self.hidden_servers_dialog(cx))
             // Not in the pinned client: RecentDMSwitcher's cycling overlay (`plugin_hooks/recent_dm_switcher.rs`).
             .children(self.recent_dm_switcher_layer(cx))
-            .children(self.draft_navigator_layer(cx))
-            .children(self.scheduled_messages_layer(cx))
-            .children(self.command_palette_layer(cx))
-            .children(self.keyboard_navigation_layer(cx))
-            .children(self.gif_collections_dialog(window, cx))
-            .children(self.decode_base64_dialog(cx))
-            .children(self.view_raw_dialog(cx))
-            .children(self.in_role_modal(cx))
-            .children(self.ghosted_dialog(cx))
-            .children(self.voice_channel_log_dialog(cx))
-            .children(self.custom_user_colors_dialog(cx))
-            .children(self.duplicate_category_dialog(cx))
-            // Not in the pinned client: EditUsers' dialog (`plugin_hooks/edit_users.rs`).
-            .children(self.edit_user_dialog(window, cx))
-            // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
-            .children(self.quoter_dialog(window, cx))
-            // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).
-            .children(self.gif_maker_dialog(window, cx))
-            // Not in the pinned client: UserPFP's Custom Avatar dialog (`plugin_hooks/userpfp.rs`).
-            .children(self.userpfp_dialog(window, cx))
-            // Not in the pinned client: Decor's dialogs (`plugin_hooks/decor.rs`).
-            .children(self.decor_dialog(window, cx))
-            // Not in the pinned client: VoiceMessageTranscriber's dialogs
-            // (`plugin_hooks/voice_message_transcriber.rs`).
-            .children(self.transcriber_layer(window, cx))
-            // Not in the pinned client: ZipPreview's file dialog (`plugin_hooks/zip_preview.rs`).
-            .children(self.zip_preview_dialog(window, cx))
-            // Not in the pinned client: PermissionsViewer's dialog (`plugin_hooks/permissions_viewer.rs`).
-            .children(self.permissions_viewer_dialog(window, cx))
-            // Not in the pinned client: MessageLogger's edit history (`plugin_hooks/message_logger.rs`).
-            .children(self.message_logger_dialog(cx))
-            // Not in the pinned client: MessageLoggerEnhanced's log view (`plugin_hooks/message_logger_enhanced.rs`).
-            .children(self.message_logger_enhanced_dialog(cx))
-            // Not in the pinned client: ExpressionManager's clone dialog and confirmations
-            // (`plugin_hooks/expression_manager.rs`).
-            .children(self.expression_manager_dialogs(cx))
-            .children(self.login_with_qr_dialog(window, cx))
-            .children(self.sekai_stickers_dialog(window, cx))
-            .children(self.song_spotlight_dialog(window, cx))
-            .children(self.better_image_editor_dialog(window, cx))
-            .children(self.remix_revived_dialog(window, cx))
+            // Not in the pinned client: the plugins' dialogs (`plugin_hooks/dialogs.rs`).
+            .children(self.page_plugin_dialogs(window, cx))
             .children(self.not_friend_modal(cx))
             .children(self.favorites_full_modal(cx))
             .children(self.chat_alert_modal(cx))
@@ -25311,7 +25234,6 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.badge_modal_layer(cx))
-            .children(self.friendship_rank_modal_layer(cx))
             .children(app_storefront)
             .children(self.frames_announcement_layer(cx))
             .children(self.age_verification_modal_layer(cx))
@@ -25356,20 +25278,12 @@ impl Render for Root {
             .children(self.app_toast_layer())
             .children(self.party_mode_overlay())
             .children(self.equicord_toolbox_popout(cx))
-            .children(self.better_sessions_modal(cx))
-            .children(self.passcode_dialog(cx))
-            .children(self.custom_folder_icon_modal(cx))
-            .children(self.new_plugins_modal(cx))
-            .children(self.profile_sets_modal(cx))
+            .children(self.collapsible_ui_detached_user_area(cx))
+            .children(self.collapsible_ui_restore_pill(cx))
+            .children(self.top_plugin_dialogs(window, cx))
             .children(snowfall)
             .children(self.cursor_buddy_overlay(cx))
             .children(self.toast_notifications_layer(cx))
-            .children(self.invisible_chat_modals(cx))
-            .children(self.timezones_modal(cx))
-            .children(self.translate_modal(cx))
-            .children(self.collapsible_ui_detached_user_area(cx))
-            .children(self.collapsible_ui_restore_pill(cx))
-            .children(self.review_db_modal(window, cx))
             // Not in the pinned client: the plugins' notification card (`plugin_hooks/plugin_notifications.rs`).
             .children(self.plugin_notification_layer(window, cx))
             .children(

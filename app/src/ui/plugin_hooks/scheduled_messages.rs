@@ -347,15 +347,6 @@ impl Root {
         cx.notify();
     }
 
-    pub(in crate::ui) fn scheduled_messages_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if !is_open() {
-            return false;
-        }
-        close_modals();
-        cx.notify();
-        true
-    }
-
     pub(in crate::ui) fn scheduled_phantom_row(
         &self,
         item: &ScheduledMessage,

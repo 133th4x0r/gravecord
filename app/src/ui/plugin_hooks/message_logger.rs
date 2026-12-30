@@ -112,6 +112,14 @@ thread_local! {
     static LOGGED: RefCell<Logged> = RefCell::new(Logged::default());
 }
 
+pub(super) fn is_open() -> bool {
+    LOGGED.with_borrow(|logged| logged.dialog.is_some())
+}
+
+pub(super) fn close() {
+    LOGGED.with_borrow_mut(|logged| logged.dialog = None);
+}
+
 /// The messages whose kept state the server cannot give back (deleted, edited with a history, with an attachment
 /// an edit took away), so their channels' messages are never forgotten to be fetched again (`memory_trim.rs`).
 pub(in crate::ui) fn message_logger_logged() -> HashSet<Id> {

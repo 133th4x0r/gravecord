@@ -37,6 +37,26 @@ thread_local! {
     static DIALOG: RefCell<Option<Opened>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn show() {
+    DIALOG.set(Some(Opened::new(Entry {
+        path: "notes.txt".to_owned(),
+        name: "notes.txt".to_owned(),
+        size: 5,
+        data: Arc::from(&b"notes"[..]),
+        kind: Kind::Text,
+        extension: "txt".to_owned(),
+    })));
+}
+
+pub(super) fn close() {
+    DIALOG.take();
+}
+
 fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugins::on(ID)
 }
