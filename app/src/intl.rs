@@ -492,15 +492,48 @@ mod tests {
     fn a_text_is_drawn_in_the_capitals_of_the_language() {
         let mut plain = Vec::new();
         for (file, source) in sources() {
-            for (index, line) in source.lines().enumerate() {
-                let shown = line.contains(".child(") || line.contains("dc_intl::");
-                let letter = line.contains(".next()") || line.contains(".take(1)");
-                if shown && line.contains(".to_uppercase()") && !letter {
+            let lines: Vec<&str> = source.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                if !line.contains(".to_uppercase()") {
+                    continue;
+                }
+                let call = whole_chain(&lines[..=index]);
+                let shown = call.contains(".child(") || call.contains("dc_intl::");
+                let letter = call.contains(".next()") || call.contains(".take(1)");
+                if shown && !letter {
                     plain.push(format!("{file}:{} {}", index + 1, line.trim()));
                 }
             }
         }
         assert!(plain.is_empty(), "use dc_intl::uppercase: {plain:#?}");
+    }
+
+    /// The last of `lines` with the lines above it that its chain of calls began on.
+    fn whole_chain(lines: &[&str]) -> String {
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let Some((last, above)) = lines.split_last() else {
+            return String::new();
+        };
+        let mut chain = vec![last.trim()];
+        if last.trim_start().starts_with('.') {
+            for line in above.iter().rev().filter(|line| !line.trim().is_empty()) {
+                chain.push(line.trim());
+                if indent(line) < indent(last) || line.trim_start().starts_with("let ") {
+                    break;
+                }
+            }
+        }
+        chain.reverse();
+        chain.join(" ")
+    }
+
+    #[test]
+    fn a_chain_is_read_from_its_first_line() {
+        let label = ["let a = 1;", "let label = if new {", "    dc_intl::t(\"KEY\")", "}", ".to_lowercase();"];
+        assert_eq!(whole_chain(&label), "let label = if new { dc_intl::t(\"KEY\") } .to_lowercase();");
+        let letter = [".child(", "    name", "        .chars()", "        .next()", "        .to_lowercase()"];
+        assert_eq!(whole_chain(&letter), "name .chars() .next() .to_lowercase()");
+        assert_eq!(whole_chain(&["let a = 1;", "text.to_lowercase()"]), "text.to_lowercase()");
     }
 
     /// A literal given to `tr` or to a field's placeholder is a message's whole text, or the lookup finds nothing.

@@ -550,7 +550,7 @@ impl Root {
                                                     .text_size(px(13.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(accent)
-                                                    .child(SharedString::from(dc_intl::uppercase(text))),
+                                                    .child(SharedString::from(dc_intl::uppercase(&text))),
                                             )
                                             .child(
                                                 div()
