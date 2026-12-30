@@ -334,9 +334,16 @@ fn the_chunk_of_a_locale_holds_its_dumped_catalog() {
     assert_eq!(read, dumped);
 }
 
-/// The one test that moves the global locale, so no other test sees it change.
+/// Held by the test that moves the global locale and by those that read it, so none sees another's language.
+fn the_locale() -> std::sync::MutexGuard<'static, ()> {
+    static LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCALE.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// The one test that moves the global locale.
 #[test]
 fn the_current_locale_switches_and_falls_back() {
+    let _locale = the_locale();
     assert_eq!(locale(), "en-US");
     assert_eq!(t("cduTBL"), "User Settings");
     assert_eq!(tr("User Settings"), "User Settings");
@@ -441,6 +448,7 @@ fn a_text_in_parts_reads_in_the_language_s_own_order() {
 /// `msg!` takes whatever prints; a number is grouped by the message's own number node.
 #[test]
 fn a_message_takes_any_value_that_prints() {
+    let _locale = the_locale();
     let name = String::from("Ann");
     assert_eq!(msg!("u2qHzE", name = name, count = 2), "Added Ann. 2 recipients selected.");
     assert_eq!(msg!("MugpMu", numSessions = 1234_u32), "1,234 sessions");
@@ -449,6 +457,7 @@ fn a_message_takes_any_value_that_prints() {
 /// Each run of a `$link` tag comes with the value its control part names, whatever the order.
 #[test]
 fn link_runs_carry_their_address() {
+    let _locale = the_locale();
     let runs = link_runs("U6vLcA", &[("openPremiumSettings", "https://a.example".into())]);
     let links: Vec<_> = runs.iter().filter(|(_, tag, _)| tag.as_deref() == Some("$link")).collect();
     assert_eq!(links.len(), 1, "{runs:?}");
@@ -522,6 +531,7 @@ fn numbers_follow_the_locale_like_intl_number_format() {
 /// in the Time node and its date in the Date node.
 #[test]
 fn a_moment_prints_its_time_and_its_date_where_the_message_asks() {
+    let _locale = the_locale();
     let when = Arg::When {
         date: "November 8, 2026".into(),
         time: "7:36 AM".into(),
@@ -533,6 +543,7 @@ fn a_moment_prints_its_time_and_its_date_where_the_message_asks() {
 /// "**{a}** and **{b}** are typing..." (`rB0CUa`): the names in bold runs, the rest plain.
 #[test]
 fn runs_keep_the_bold_names_apart() {
+    let _locale = the_locale();
     let runs = format_runs("rB0CUa", &[("a", Arg::from("Ann")), ("b", Arg::from("Bo"))]);
     let shown: Vec<(&str, Option<&str>)> = runs
         .iter()
@@ -553,6 +564,7 @@ fn runs_keep_the_bold_names_apart() {
 /// inside the plural keeps its run, and `#` prints the count.
 #[test]
 fn runs_keep_a_tag_inside_a_plural_option() {
+    let _locale = the_locale();
     let shown = |n: f64| -> Vec<(String, Option<String>)> {
         format_runs(
             "dgtYDJ",
