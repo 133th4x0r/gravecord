@@ -743,9 +743,10 @@ impl Root {
         match action {
             ClickAction::None => {}
             ClickAction::Delete => {
-                // `canDelete`: your own message, or a channel where you manage messages.
-                if self.may_delete_as_own(&found)
-                    || self.can_here(channel, dc_state::permissions::MANAGE_MESSAGES)
+                // `canDelete`: your own message, or a channel where you manage messages, and a type that can go.
+                if !super::super::hover_bar::UNDELETABLE.contains(&found.kind)
+                    && (self.may_delete_as_own(&found)
+                        || self.can_here(channel, dc_state::permissions::MANAGE_MESSAGES))
                 {
                     self.run_unconfirmed(Action::Delete, message, cx);
                 }
@@ -1437,6 +1438,42 @@ mod root_tests {
             );
             assert!(!root.can_send_in(FORUM), "no new post without Send Messages");
             assert!(root.can_send_in(POST));
+        });
+    }
+
+    #[gpui::test]
+    fn the_notice_of_a_new_name_has_no_edit_forward_or_delete(cx: &mut gpui::TestAppContext) {
+        use super::super::super::menu::{Action, Item, message_items_saved};
+        let (root, cx) = root(cx);
+        root.update(cx, |root, _| {
+            root.channel = Some(POST);
+            let mut offered = |kind: u64| {
+                let message = Message::from_value(&json!({
+                    "id": THEIRS.to_string(),
+                    "channel_id": POST.to_string(),
+                    "type": kind,
+                    "content": "new name",
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "author": {"id": ME.to_string(), "username": "me"}
+                }))
+                .unwrap();
+                root.stores.messages.insert(POST, vec![message.clone()]);
+                let bar = root.bar_caps(&message, false);
+                let items = message_items_saved(true, root.saved_flags(THEIRS));
+                let menu = |action: Action| {
+                    items.iter().any(|item| match item {
+                        Item::Entry(_, _, offered, _) | Item::Danger(_, _, offered) => {
+                            *offered == action
+                        }
+                        Item::Separator => false,
+                    })
+                };
+                let menu = [menu(Action::Edit), menu(Action::Forward), menu(Action::Delete)];
+                assert_eq!(menu, [bar.can_edit, bar.can_forward, bar.can_delete], "type {kind}");
+                menu
+            };
+            assert_eq!(offered(0), [true; 3]);
+            assert_eq!(offered(4), [false; 3]);
         });
     }
 

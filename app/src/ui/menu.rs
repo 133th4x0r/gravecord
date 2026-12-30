@@ -408,6 +408,12 @@ pub(super) struct SavedState {
     /// May delete another person's message: `MANAGE_MESSAGES`, or the answer to a command of an app of the account's own,
     /// on a deletable message type.
     pub delete_other: bool,
+    /// A type nobody wrote, as the new name of a thread: no Edit.
+    pub no_edit: bool,
+    /// A type that cannot be forwarded.
+    pub no_forward: bool,
+    /// A type that cannot be deleted, not by its author either.
+    pub no_delete: bool,
     /// Developer Mode is enabled: append "Copy Message ID" at the bottom.
     pub developer: bool,
 }
@@ -783,7 +789,7 @@ pub(super) fn search_result_items(own: bool, saved: SavedState) -> Vec<Item> {
         Action::CopyLink,
         false,
     ));
-    if own || saved.delete_other {
+    if (own && !saved.no_delete) || saved.delete_other {
         actions.push(Item::Danger(
             dc_intl::tr("Delete Message"),
             "menu_delete_message",
@@ -855,7 +861,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     push_menu_group(&mut items, reactions);
 
     let mut compose = Vec::new();
-    if own && !saved.poll && !saved.failed {
+    if own && !saved.poll && !saved.failed && !saved.no_edit {
         compose.push(Item::Entry(
             dc_intl::tr("Edit Message"),
             "menu_edit_message",
@@ -874,7 +880,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if !saved.failed && !saved.no_reply {
         compose.push(Item::Entry(dc_intl::tr("Reply"), "menu_reply", Action::Reply, false));
     }
-    if !saved.poll && !saved.failed {
+    if !saved.poll && !saved.failed && !saved.no_forward {
         compose.push(Item::Entry(
             dc_intl::tr("Forward"),
             "menu_forward",
@@ -1075,7 +1081,7 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     if !own {
         danger.push(Item::Danger(dc_intl::tr("Report Message"), "menu_flag", Action::Report));
     }
-    if own || saved.delete_other {
+    if (own && !saved.no_delete) || saved.delete_other {
         danger.push(Item::Danger(
             dc_intl::tr("Delete Message"),
             "menu_delete_message",
@@ -1639,6 +1645,12 @@ impl Root {
                     && (can(dc_state::permissions::MANAGE_MESSAGES) == Some(true)
                         || self.may_delete_as_own(known))
             }),
+            no_edit: found
+                .is_some_and(|known| !super::hover_bar::USER_MESSAGE.contains(&known.kind)),
+            no_forward: found
+                .is_some_and(|known| !super::hover_bar::FORWARDABLE.contains(&known.kind)),
+            no_delete: found
+                .is_some_and(|known| super::hover_bar::UNDELETABLE.contains(&known.kind)),
             developer: self.pref_on("developer_mode", false),
         }
     }
