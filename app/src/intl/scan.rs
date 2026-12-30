@@ -717,6 +717,19 @@ impl Catalog {
         Self { parts, plain: whole, around }
     }
 
+    /// Whether a text that does not look like words is a message all the same: `{count} players`, `{days}d`,
+    /// `new-channel`.
+    fn reads(&self, literal: &Literal) -> bool {
+        let skeleton = if literal.template { skeleton(&literal.text) } else { literal.text.clone() };
+        if !skeleton.contains(dc_intl::TEMPLATE_HOLE) {
+            let text = skeleton.trim();
+            return text.contains([' ', '-']) && dc_intl::keys_of(text).any(|key| key != text);
+        }
+        // Units are the same everywhere.
+        let word = |word: &str| !word.is_empty() && !["x", "p", "K", "KB", "MB", "GB", "kbps", "FPS"].contains(&word);
+        skeleton.split(|ch: char| !ch.is_alphabetic()).any(word) && dc_intl::template_key(&skeleton).is_some()
+    }
+
     /// The messages a text was copied from although the catalog does not know it as written: without the tags, with
     /// another apostrophe or space, or with the values already in it. `tr` leaves such a text in English.
     fn copied(&self, literal: &Literal) -> Option<Vec<&'static str>> {
@@ -978,7 +991,7 @@ pub fn untranslated(file: &str, source: &str, rules: &Rules, catalog: &Catalog) 
             let shown = if literal.template { skeleton(text).replace(dc_intl::TEMPLATE_HOLE, " ") } else { text.to_owned() };
             // A lowercase word is a message now and then ("and", "seconds"), and an id nearly always.
             let id = !text.contains(' ') && !text.starts_with(char::is_uppercase);
-            if id || !worded(&shown) {
+            if (id || !worded(&shown)) && !catalog.reads(&literal) {
                 return None;
             }
             let (kind, keys) = match (catalog.keys(&literal), rule) {

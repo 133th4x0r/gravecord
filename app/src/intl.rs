@@ -582,6 +582,14 @@ mod tests {
             found("fn view() { div().child(format!(\"{free} of {total} {word} available\")); }"),
             [('b', 1, "{free} of {total} {word} available".to_owned())]
         );
+        for text in ["{count} players", "{name} blocked", "{hours}h", "new-channel"] {
+            let source = format!("fn view() {{ toast(format!({text:?})); }}");
+            assert_eq!(found(&source).len(), 1, "{text}");
+        }
+        for text in ["{dir}/{name}", "#{name}", "{rate}x", "{size}MB", "some-id"] {
+            let source = format!("fn view() {{ toast(format!({text:?})); }}");
+            assert_eq!(found(&source), [], "{text}");
+        }
         assert_eq!(found("fn view() { text(format!(\"Level {tier}\")); }"), [('b', 1, "Level {tier}".to_owned())]);
         // Another sentence between the words of a message is not its value.
         assert_eq!(

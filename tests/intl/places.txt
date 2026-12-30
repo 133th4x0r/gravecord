@@ -39,6 +39,7 @@ translates clips_coach_intl
 translates super::message_text::filled
 
 # Keys and the names of their values.
+hidden mem_report/linux.rs *
 hidden dc_intl::t
 hidden t!
 hidden msg!
@@ -349,6 +350,9 @@ own plugins/tone_indicators.rs const DEFAULT_INDICATORS
 own plugins/voice_channel_log.rs fn describe
 own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
+own ui/plugin_hooks/last_online.rs fn text
+own ui/server_members.rs let plural
+own ui/settings/themes/custom.rs let caption
 own ui/clips/model.rs fn title
 own ui/login.rs .notice#1
 own ui/plugin_hooks/better_invites.rs fn expiry_label
