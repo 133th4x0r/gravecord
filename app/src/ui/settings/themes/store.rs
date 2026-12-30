@@ -32,15 +32,6 @@ impl Filter {
             Self::Transparent => Some("transparent"),
         }
     }
-    /// The tag of the catalog's themes, the same in every language.
-    fn tag(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            Self::Dark => Some("dark"),
-            Self::Light => Some("light"),
-            Self::Transparent => Some("transparent"),
-        }
-    }
     fn matches(self, entry: &StoreEntry, query: &str) -> bool {
         if self
             .tag()
