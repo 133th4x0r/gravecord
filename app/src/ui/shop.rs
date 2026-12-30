@@ -2455,6 +2455,7 @@ impl Root {
             font.features = super::kerning();
             font.weight = gpui::FontWeight(500.);
             font.letter_spacing = super::ui_letter_spacing();
+            font.fallbacks = Some(crate::intl::font_fallbacks());
             let run = gpui::TextRun {
                 len: promotion.title.len(),
                 font,

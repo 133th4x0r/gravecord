@@ -70,6 +70,8 @@ fn text_run(text: &str, weight: f32) -> TextRun {
     run_font.weight = FontWeight(weight);
     run_font.features = kerning();
     run_font.letter_spacing = crate::ui::ui_letter_spacing();
+    // The families the root's text style falls back to: letters gg sans has not are as wide as they are drawn.
+    run_font.fallbacks = Some(crate::intl::font_fallbacks());
     TextRun {
         len: text.len(),
         font: run_font,
