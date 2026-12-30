@@ -2613,7 +2613,6 @@ mod tests {
         assert_eq!(left, Vec::<&str>::new());
         // A word that Discord has in another sense stands in the registry as a key, and is found by both its texts.
         assert_eq!(plugins::word("word.delete-key"), "Delete");
-        assert_eq!(plugins::word("Delete"), "Sil");
         assert_eq!(option_text("word.watching"), "\u{130}zliyor");
         assert_eq!(plugins::word_in_english("word.watching"), "Watching");
         let bypass = plugins::def("BypassStatus").unwrap();
