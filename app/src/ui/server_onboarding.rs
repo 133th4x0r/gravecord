@@ -330,11 +330,13 @@ pub(super) struct PromptError {
     option_errors: Vec<Option<&'static str>>,
 }
 
-const TOO_MANY_PREJOIN: &str =
-    "You cannot have more than 4 questions marked as \"Ask before member joins\"";
 const ROLE_CONFLICT: &str =
     "Roles used in single-select questions cannot be granted by other questions";
 const NEEDS_CHANNEL_OR_ROLE: &str = "At least one channel or role is required";
+
+fn too_many_prejoin() -> String {
+    dc_intl::msg!("cTb/rg", numQuestions = MAX_PREJOIN)
+}
 
 /// What the store knows that validation needs (`getRole`, `getChannel`).
 struct Known<'a> {
@@ -383,7 +385,7 @@ fn prompt_error(known: &Known, prompts: &[Prompt], prompt: &Prompt) -> Option<Pr
     if prompt.in_onboarding
         && prompts.iter().filter(|known| known.in_onboarding).count() > MAX_PREJOIN
     {
-        error.config = Some(TOO_MANY_PREJOIN.to_owned());
+        error.config = Some(too_many_prejoin());
     }
     error.option_errors = prompt
         .options
@@ -1027,19 +1029,18 @@ fn welcome_error(author: bool, message: &str) -> Option<String> {
     }
     if !author {
         return Some(if length < MIN_TEXT {
-            "Welcome messages require both an author and a message of at least 7 characters."
-                .to_owned()
+            dc_intl::msg!("Lj831L", minLength = MIN_TEXT)
         } else {
             dc_intl::tr("Welcome messages require an author").to_owned()
         });
     }
     (length < MIN_TEXT)
-        .then(|| "Welcome messages require a message of at least 7 characters.".to_owned())
+        .then(|| dc_intl::msg!("TJGHXt", minLength = MIN_TEXT))
 }
 
 /// `z` in module 251632: the title's error (the dialog shows it once anything is typed).
-fn task_title_error(title: &str) -> Option<&'static str> {
-    (title.encode_utf16().count() < MIN_TEXT).then_some("Actions must be at least 7 characters.")
+fn task_title_error(title: &str) -> Option<String> {
+    (title.encode_utf16().count() < MIN_TEXT).then(|| dc_intl::msg!("iu6AGk", minLength = MIN_TEXT))
 }
 
 /// `new nD.LG(error).getAnyErrorMessageAndField()`, joined as the dialogs join it.
@@ -1991,7 +1992,7 @@ impl Root {
                     state.errors = errors;
                     state.submitting = false;
                 }
-                self.onboarding_alert(dc_intl::tr(SAVE_FAILED), TOO_MANY_PREJOIN.to_owned());
+                self.onboarding_alert(dc_intl::tr(SAVE_FAILED), too_many_prejoin());
             }
             SaveList::Send(list) => {
                 if let Some(state) = self.onboarding_mut() {
@@ -3530,26 +3531,27 @@ impl Root {
     /// `hi`.
     fn onboarding_progress(&self, state: &OnboardingState, cx: &mut Context<Self>) -> AnyElement {
         let advanced = state.advanced;
+        let step = |number: f64, key: &str| dc_intl::format(key, &[("stepNumber", dc_intl::Arg::Num(number))]);
         let items: [(Step, String); 5] = [
-            (Step::Safety, "1. Safety Check".to_owned()),
+            (Step::Safety, step(1., "Me5Mma")),
             (
                 Step::Channels,
                 if advanced {
-                    "2. Default Channels & Pre-join Questions".to_owned()
+                    step(2., "8mGhOy")
                 } else {
-                    "2. Default Channels".to_owned()
+                    step(2., "vxpuTd")
                 },
             ),
             (
                 Step::Questions,
                 if advanced {
-                    "3. Post-join Questions".to_owned()
+                    step(3., "vb6J5g")
                 } else {
-                    "3. Customization Questions".to_owned()
+                    step(3., "ZpdQqK")
                 },
             ),
-            (Step::Home, "4. Server Guide".to_owned()),
-            (Step::Review, "5. Review".to_owned()),
+            (Step::Home, step(4., "KVOukh")),
+            (Step::Review, step(5., "oVzkiA")),
         ];
         let current = state.step;
         let mut row = div().flex().items_start().gap(px(8.));
@@ -4030,23 +4032,7 @@ impl Root {
                     .line_height(px(16.))
                     .text_color(color("--text-default"))
                     .child(
-                        StyledText::new("You will be added to @Books and #book-chat channel")
-                            .with_highlights(vec![
-                                (
-                                    21..27,
-                                    HighlightStyle {
-                                        font_weight: Some(FontWeight(600.)),
-                                        ..HighlightStyle::default()
-                                    },
-                                ),
-                                (
-                                    32..42,
-                                    HighlightStyle {
-                                        font_weight: Some(FontWeight(600.)),
-                                        ..HighlightStyle::default()
-                                    },
-                                ),
-                            ]),
+                        super::message_text::bold_message("8XLD3r", &[]),
                     ),
             );
         let me = self
@@ -5164,7 +5150,7 @@ impl Root {
             None => {
                 self.onboarding_alert(
                     dc_intl::tr("Cannot move this Question"),
-                    "You cannot have more than 4 pre-join Questions".to_owned(),
+                    dc_intl::msg!("pkbZ+U", numQuestions = MAX_PREJOIN),
                 );
                 cx.notify();
             }
@@ -5783,12 +5769,7 @@ impl Root {
                     .child(
                         div().mt(px(8.)).text_size(px(14.)).line_height(px(18.)).font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child(StyledText::new(
-                                "Optionally add up to 5 tasks for your new members to do. Get them to talk and engage in your channels.",
-                            ).with_highlights(vec![(
-                                69..102,
-                                HighlightStyle { font_weight: Some(FontWeight(600.)), ..HighlightStyle::default() },
-                            )])),
+                            .child(super::message_text::bold_message("/lWYYS", &[])),
                     )
                     .child(
                         div()
@@ -7079,7 +7060,7 @@ impl Root {
                     title: dc_intl::tr("Changing answers to a dropdown").into(),
                     subtitle: Some(
                         div()
-                            .child("When adding 13 or more answers to a question, we show them to members as dropdown options without descriptions.")
+                            .child(dc_intl::msg!("kPQKai", thresholdCount = 13))
                             .into_any_element(),
                     ),
                     body: None,
@@ -7745,16 +7726,7 @@ impl Root {
                             .line_height(px(18.))
                             .text_color(color("--text-default"))
                             .child(
-                                StyledText::new(
-                                    "TIP: Use [@username] to mention the member by name.",
-                                )
-                                .with_highlights(vec![(
-                                    0..4,
-                                    HighlightStyle {
-                                        font_weight: Some(FontWeight(600.)),
-                                        ..HighlightStyle::default()
-                                    },
-                                )]),
+                                super::message_text::bold_message("6biC4R", &[]),
                             ),
                     )
                     .child(self.onboarding_text_area(
@@ -7975,7 +7947,7 @@ impl Root {
                         40.,
                         cx,
                     ))
-                    .children(title_error.map(|message| {
+                    .children(title_error.clone().map(|message| {
                         text(12., 16., 400., "--text-feedback-critical").child(message)
                     })),
             )
@@ -8403,7 +8375,7 @@ impl Root {
                         .child(
                             div().mt(px(8.)).child(
                                 text(12., 16., 400., "--text-muted")
-                                    .child("@everyone role will be granted View Channel and Connect permissions."),
+                                    .child(dc_intl::t("OP/pKr")),
                             ),
                         )
                         .into_any_element(),

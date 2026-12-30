@@ -1790,7 +1790,7 @@ impl Root {
                             .mb(px(16.))
                             .child(dc_intl::msg!("GCGrNP", numGuildsFollowing = count)),
                     )
-                    .child("Announcement stats can be found in Server Insights."),
+                    .child(dc_intl::t("IMhGZz")),
                 None => this.child(
                     dc_intl::tr("This message will be sent to all servers following this channel. You can edit or delete this message later, and it will update correspondingly in each following server."),
                 ),

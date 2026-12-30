@@ -2676,7 +2676,7 @@ impl Root {
         let known = self.stores.guilds.iter().find(|known| known.id == guild)?;
         let days = prune.days;
         let radio_row =
-            |id: &'static str, label: &'static str, value: u64, cx: &mut Context<Self>| {
+            |id: &'static str, label: String, value: u64, cx: &mut Context<Self>| {
                 div()
                     .id(id)
                     .h(px(36.))
@@ -2785,10 +2785,10 @@ impl Root {
             .flex()
             .flex_col()
             .child(label(dc_intl::tr("Last Seen")))
-            .child(radio_row("server-prune-7", "more than 7 days ago", 7, cx))
+            .child(radio_row("server-prune-7", dc_intl::format("FM1dHS", &[("days", dc_intl::Arg::Num(7.))]), 7, cx))
             .child(radio_row(
                 "server-prune-30",
-                dc_intl::tr("more than 30 days ago"),
+                dc_intl::tr("more than 30 days ago").to_owned(),
                 30,
                 cx,
             ))

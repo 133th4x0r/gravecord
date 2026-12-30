@@ -290,17 +290,17 @@ impl Root {
                 let title = if cleared {
                     conjure_intl("vVnbEq", "Your app passed review")
                 } else {
-                    conjure_intl("ebqlWe", "This app can't be published")
+                    conjure_intl("ebqlWe", "This app can’t be published")
                 };
                 let subtitle = if cleared {
                     conjure_intl(
                         "qY/RLI",
-                        "It's no longer on hold, so you can publish it again.",
+                        "It’s no longer on hold, so you can publish it again.",
                     )
                 } else {
                     conjure_intl(
                         "UOr0cK",
-                        "It breaks Discord's rules, so it can't be published, previewed or remixed. Remove what breaks the rules, then request a review.",
+                        "It breaks Discord’s rules, so it can’t be published, previewed or remixed. Remove what breaks the rules, then request a review.",
                     )
                 };
                 let notice: Option<(u32, &'static str, String)> = match status {
@@ -322,7 +322,7 @@ impl Root {
                         if *daily {
                             conjure_intl(
                                 "TtE+rz",
-                                "This app has used all of today's reviews. Try again tomorrow.",
+                                "This app has used all of today’s reviews. Try again tomorrow.",
                             )
                         } else {
                             conjure_intl(
@@ -336,7 +336,7 @@ impl Root {
                         "--text-feedback-warning",
                         conjure_intl(
                             "FxilA2",
-                            "The review couldn't run right now. Try again in a bit.",
+                            "The review couldn’t run right now. Try again in a bit.",
                         ),
                     )),
                     ConjureSafetyStatus::Idle | ConjureSafetyStatus::Cleared => None,
@@ -1472,7 +1472,7 @@ impl Root {
         if secrets.is_empty() {
             modal.error = Some(conjure_intl(
                 "IrMuew",
-                "Those didn't save. Check the values and try again.",
+                "Those didn’t save. Check the values and try again.",
             ));
             cx.notify();
             return;

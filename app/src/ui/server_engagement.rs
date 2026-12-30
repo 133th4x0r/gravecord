@@ -449,8 +449,8 @@ impl Root {
         let timeout = TIMEOUTS
             .iter()
             .find(|(seconds, _)| *seconds == now.afk_timeout)
-            .map_or("", |(_, label)| dc_intl::tr(label))
-            .to_owned();
+            .map_or("", |(_, label)| *label);
+        let timeout = super::message_text::filled(timeout).to_string();
         // `pk`: All Messages says why big servers stay quiet on phones (`L+P4t2`, 2500 members or more).
         let member_count = self
             .stores
@@ -614,7 +614,7 @@ impl Root {
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-subtle"))
-                    .child("Automatically move members to this channel and mute them when they have been idle for longer than the inactive timeout. This does not affect browsers."),
+                    .child(super::message_text::plain_message("ffEOKP")),
             )
             .child(divider())
             .child(heading(dc_intl::tr("Server Widget")))
@@ -814,7 +814,7 @@ otherwise only online members and voice channels will be provided."),
                 for (seconds, label) in TIMEOUTS {
                     rows.push(row(
                         seconds.to_string(),
-                        dc_intl::tr(label).to_owned(),
+                        super::message_text::filled(label).to_string(),
                         None,
                         state.now.afk_timeout == seconds,
                         cx,

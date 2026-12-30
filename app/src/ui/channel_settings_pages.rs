@@ -1629,7 +1629,7 @@ impl Root {
                                                             .text_size(px(14.))
                                                             .line_height(px(18.))
                                                             .text_color(color("--text-subtle"))
-                                                            .child(dc_intl::tr(if everyone {
+                                                            .child(super::message_text::filled(if everyone {
                                                                 permission.everyone_description
                                                             } else {
                                                                 permission.description

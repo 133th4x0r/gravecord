@@ -238,7 +238,7 @@ impl Root {
                                 let on = settings.suppress_everyone;
                                 toggle(
                                     "guild-suppress-everyone",
-                                    "Suppress @everyone and @here".into(),
+                                    dc_intl::t("OWiWAp").into(),
                                     None,
                                     on,
                                     false,

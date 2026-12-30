@@ -690,7 +690,7 @@ pub(crate) fn render_purchase_legal_fine_print(
     let source_notice: Option<&'static str> = match method {
         Some(CheckoutMethod::Paysafecard) => Some(intl_or(
             "kj9VLI",
-            "Please note that Discord can't refund purchases made with a Paysafecard.",
+            "Please note that Discord can’t refund purchases made with a Paysafecard.",
         )),
         Some(CheckoutMethod::Sofort) => Some(intl_or(
             "UYy1/h",

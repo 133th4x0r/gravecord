@@ -2175,14 +2175,14 @@ impl Root {
         let (what, extra) = rest.split_once(':').unwrap_or((rest, ""));
         match (what, ok) {
             ("kick", true) => {
-                self.show_success_toast("User was kicked from the server.".to_owned(), cx)
+                self.show_success_toast(dc_intl::msg!("9wzHDV", user = dc_intl::t("KD6OJJ")), cx)
             }
             ("kick", false) => self.show_app_toast(
                 dc_intl::tr("Oops! We encountered an error when trying to kick that user."),
                 cx,
             ),
             ("ban", true) => {
-                self.show_success_toast("User was banned from the server.".to_owned(), cx)
+                self.show_success_toast(dc_intl::msg!("YflWdM", user = dc_intl::t("KD6OJJ")), cx)
             }
             ("ban", false) => self.show_app_toast(
                 dc_intl::tr("Oops! We encountered an error when trying to ban that user."),
@@ -2957,7 +2957,7 @@ impl Root {
     /// (module 927659's `NewCommand` with `showImage`): its application's picture, its name and description, its
     /// application to the right. The pointer moves the highlight, as in the other lists.
     fn query_popup(&self, list: &List, cx: &mut Context<Self>) -> AnyElement {
-        let title = format!("Commands matching /{}", slash_rank::query(&list.query).text);
+        let title = dc_intl::msg!("HFRoZR", prefix = format!("/{}", slash_rank::query(&list.query).text));
         let mut children: Vec<AnyElement> = vec![
             div()
                 .debug_selector(|| "slash-title".to_owned())

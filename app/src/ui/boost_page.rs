@@ -1947,7 +1947,7 @@ impl Root {
                                                     .child(
                                                         div()
                                                             .text_color(color("--text-default"))
-                                                            .child(dc_intl::tr(count)),
+                                                            .child(super::message_text::filled(count)),
                                                     ),
                                             ),
                                     )
@@ -1965,7 +1965,7 @@ impl Root {
                                                     .child(icon(art, 20., "--text-muted"))
                                                     .child(
                                                         text(16., 20., 500., "--text-default")
-                                                            .child(dc_intl::tr(line)),
+                                                            .child(super::message_text::filled(line)),
                                                     )
                                             }))
                                             .child(
@@ -3326,7 +3326,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-default"))
-                                .child(dc_intl::tr(label)),
+                                .child(super::message_text::filled(label)),
                         )
                 }));
             let level_confirm = div()
@@ -3536,7 +3536,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child(dc_intl::tr(label)),
+                            .child(super::message_text::filled(label)),
                     )
             }));
 

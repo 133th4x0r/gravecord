@@ -5517,7 +5517,7 @@ pub(super) fn quest_reward_tile_label(
 pub(super) fn quest_reward_learn_more_text() -> String {
     let raw = dc_intl::t("DYAleT");
     if raw.trim().is_empty() {
-        "Learn\nMore".to_owned()
+        dc_intl::t("M6yuI2").to_owned()
     } else {
         raw.replace("<p>", "")
             .replace("</p>", "\n")

@@ -595,8 +595,9 @@ impl Root {
             (
                 dc_intl::t("hjvcLO"),
                 format!(
-                    "{} (Level {})",
-                    guild.premium_subscription_count, guild.premium_tier
+                    "{} ({})",
+                    guild.premium_subscription_count,
+                    crate::ui::message_text::level_name(guild.premium_tier)
                 )
                 .into_any_element(),
             ),

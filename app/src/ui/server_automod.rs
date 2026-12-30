@@ -60,8 +60,8 @@ const REGEX_ARTICLE: &str = "https://support.discord.com/hc/en-us/articles/10069
 const DEFAULT_RULE: &str = "1030554520465440818";
 /// Module 890634 `xv`, as one line in the input.
 const REGEX_PLACEHOLDER: &str = "^b(a|@)d$w(o|0)rd(s|$)";
-/// Module 181658's `aTVNes`, for a failure with no message of its own.
-const GENERIC_ERROR: &str = "Oops! You've caught an ultra rare error. This is probably our fault, so please try again or check our status page.";
+/// Module 181658's message for a failure with no message of its own.
+const GENERIC_ERROR: &str = "aTVNes";
 const REGEX_ERRORS: &str = "Please change any regexes that have errors and try again.";
 const KEYWORD_ERRORS: &str = "Please change any keywords that have errors and try again.";
 const ALLOW_HINT: &str = "Add words or phrases members are allowed to use, separated by a comma (cat, happy puppy, *cookie*)";
@@ -476,9 +476,7 @@ fn keywords_problem(words: &[String], limit: usize) -> Option<String> {
             !(1..=KEYWORD_MAX_LENGTH).contains(&length)
         })
         .map(|word| {
-            format!(
-                "{word} has an invalid length. Keywords must be between 1 and {KEYWORD_MAX_LENGTH} characters."
-            )
+            dc_intl::msg!("rbRvGe", keyword = word, min = 1, max = KEYWORD_MAX_LENGTH)
         })
 }
 
@@ -567,7 +565,7 @@ pub(in crate::ui) fn any_error_message(body: &Value) -> String {
         };
         errors = next;
     }
-    message.unwrap_or(GENERIC_ERROR).to_owned()
+    message.unwrap_or(dc_intl::t(GENERIC_ERROR)).to_owned()
 }
 
 /// `saveRule`'s catch.
@@ -3179,7 +3177,7 @@ impl Root {
                 "automod-timeout-tip",
                 Tip::body(
                     Body::Text(
-                        "Timeout Members permission is required to configure this action.".into(),
+                        dc_intl::t("wx6Vb9").into(),
                     ),
                     Side::Top,
                 ),
@@ -5113,7 +5111,7 @@ mod tests {
             "Limit"
         );
         assert_eq!(any_error_message(&json!({"name": ["Bad"]})), "Bad");
-        assert_eq!(any_error_message(&Value::Null), GENERIC_ERROR);
+        assert_eq!(any_error_message(&Value::Null), dc_intl::t(GENERIC_ERROR));
         let regex = json!({
             "code": 50035,
             "errors": {"trigger_metadata": {"regex_patterns": {"_errors": [{"message": "m"}]}}},

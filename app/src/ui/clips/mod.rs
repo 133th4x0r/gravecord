@@ -802,7 +802,7 @@ impl Root {
                             .text_color(color("--text-feedback-critical"))
                             .child(clips_coach_intl(
                                 "YXeYlM",
-                                "We couldn't save your capture mode. Please try again.",
+                                "We couldn’t save your capture mode. Please try again.",
                             )),
                     )
                 })

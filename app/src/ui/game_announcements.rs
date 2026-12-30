@@ -321,10 +321,8 @@ fn time_left(expiry: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String>
     if left.num_hours() > 1 {
         return Some(dc_intl::msg!("BWqf0c", hours = left.num_hours()));
     }
-    Some(match left.num_minutes() {
-        0 => "< 1m left".to_owned(),
-        minutes => dc_intl::msg!("7Z+aIf", minutes = minutes),
-    })
+    let minutes = dc_intl::Arg::Num(left.num_minutes() as f64);
+    Some(dc_intl::format("3SLXAz", &[("minutes", minutes)]))
 }
 
 /// The cards in module 151869's scroller.

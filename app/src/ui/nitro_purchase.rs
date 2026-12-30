@@ -4519,7 +4519,7 @@ impl Root {
                     .line_height(px(16.))
                     .text_color(color("--text-muted"))
                     .child(
-                        "By clicking 'Redeem', you agree to the Gift Card Terms and Wallet Terms.",
+                        dc_intl::t("CCVlIb"),
                     ),
             );
 

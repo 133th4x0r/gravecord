@@ -138,11 +138,7 @@ pub(super) fn sanitize_emoji_name(name: &str) -> String {
 
 /// `sgL8sI`: "no slots", "1 slot", "N slots", then " available".
 fn slots_available(count: usize) -> String {
-    match count {
-        0 => "no slots available".to_owned(),
-        1 => "1 slot available".to_owned(),
-        n => format!("{n} slots available"),
-    }
+    dc_intl::format("sgL8sI", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 fn parse_emoji_mutation_response(envelope: &Value) -> Result<(), String> {

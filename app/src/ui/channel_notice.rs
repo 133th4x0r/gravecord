@@ -119,9 +119,8 @@ impl Root {
         if notice == Notice::Invite
             && let Some(channel) = self.channel.filter(|_| self.guild == Some(guild))
         {
-            let text = "Hello. Beep. Boop. If you wanna invite friends to this server, click the server name in the \
-                        top left and select \"Invite to Server\". Beep!";
-            self.clyde_says(channel, text, "channel_notice_invite");
+            let text = dc_intl::msg!("DEn7nu", invitePeople = dc_intl::t("Sd8Ixw"));
+            self.clyde_says(channel, &text, "channel_notice_invite");
         }
         cx.notify();
     }

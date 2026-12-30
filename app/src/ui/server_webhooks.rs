@@ -643,6 +643,8 @@ impl Root {
             if inside.is_empty() {
                 continue;
             }
+            let (before, after) =
+                super::message_text::around_message("TKDIZg", &format!("#{name}"), "channelHook");
             groups.push(
                 div()
                     .mt(px(24.))
@@ -652,13 +654,14 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-default"))
-                    .child("Posting to\u{a0}")
+                    .child(before)
                     .child(
                         div()
                             .min_w_0()
                             .text_color(color("--text-strong"))
                             .child(format!("#{name}")),
                     )
+                    .child(after)
                     .into_any_element(),
             );
             for hook in inside {

@@ -106,6 +106,92 @@ pub(super) fn bold_message(key: &str, values: &dc_intl::Args<'_>) -> gpui::Style
     styled_message(key, values, "$b", semibold())
 }
 
+/// The message as plain text, its line breaks as the spaces a page shows.
+pub(super) fn plain_message(key: &str) -> String {
+    unbroken(dc_intl::t(key).to_owned())
+}
+
+/// The words before and after the run tagged `tag`, for a row whose middle is an element of its own. A row drops a
+/// plain space at the end of a text, so the ones beside the element do not break.
+pub(super) fn around_message(key: &str, value: &str, tag: &str) -> (String, String) {
+    let (before, _, after) = split_message(key, &[(tag, value.into())], tag);
+    let before = match before.strip_suffix(' ') {
+        Some(words) => format!("{words}\u{a0}"),
+        None => before,
+    };
+    let after = match after.strip_prefix(' ') {
+        Some(words) => format!("\u{a0}{words}"),
+        None => after,
+    };
+    (before, after)
+}
+
+/// A text of a table in the interface language. Some tables hold a message with its values already in it ("50MB File
+/// Uploads") or without its tags; the message takes the values again here.
+pub(super) fn filled(text: &'static str) -> gpui::SharedString {
+    use dc_intl::{Arg, format, msg, t, tr};
+    let speaker = |key: &str| msg!(key, keybind = t("DkSwJ2"));
+    let message = match text {
+        "100 Emoji Slots" => format("Tlz0x1", &[("numEmojiSlots", Arg::Num(100.))]),
+        "50MB File Uploads" => msg!("aFRl53", uploadSizeLimit = "50MB"),
+        "100MB File Uploads" => msg!("aFRl53", uploadSizeLimit = "100MB"),
+        "500MB File Uploads" => msg!("aFRl53", uploadSizeLimit = "500MB"),
+        "Upload up to 30 custom stickers and 150 custom emoji" => {
+            msg!("12vFYK", numStickers = 30, numEmojis = 150)
+        }
+        "Upload up to 60 custom stickers and 250 custom emoji" => {
+            msg!("12vFYK", numStickers = 60, numEmojis = 250)
+        }
+        "Screen share in 1440p/60fps" => msg!("7y2ina", resolution = "1440p", framerate = 60),
+        "Show 18 more sounds" => format("ji1uNt", &[("count", Arg::Num(18.))]),
+        "Hide 18 sounds" => format("0JYT98", &[("count", Arg::Num(18.))]),
+        "Country/Region: United States" => msg!("e2t1G5", country = t("7LL+Fw")),
+        "Adjust the size of the interface. You can also change this with ctrl +/-." => {
+            msg!("x9PK/3", modKey = "ctrl")
+        }
+        "Suppress @everyone and @here" => return plain_message("OWiWAp").into(),
+        "Allows members to send sounds from server soundboard. Learn more." => return t("fVE8y8").into(),
+        text if text.starts_with("Members with this permission will have every permission and will also bypass") => {
+            return t("UJxMrK").into();
+        }
+        text if text.starts_with("Allows members to be more easily heard in this voice channel.") => {
+            speaker("UvB2KP")
+        }
+        text if text.starts_with("Allows members to be more easily heard in these voice channels.") => {
+            speaker("8nIfDP")
+        }
+        text if text.starts_with("Allows members to be more easily heard in voice channels.") => speaker("j66HgY"),
+        text => counted(text).unwrap_or_else(|| tr(text).to_owned()),
+    };
+    message.into()
+}
+
+/// "30 minutes", "8 hours" or "7 Boosts" of a table, whose message counts. A few of them are messages of their own
+/// ("24 hours"), which `tr` knows.
+fn counted(text: &str) -> Option<String> {
+    let (count, noun) = text.split_once(' ')?;
+    let (key, name) = match noun {
+        "minutes" => ("Gobn4e", "count"),
+        "hours" => ("i5nVyC", "count"),
+        "Boosts" => ("vbAsA7", "numBoostsRequired"),
+        _ => return None,
+    };
+    if dc_intl::keys_of(text).next().is_some() {
+        return None;
+    }
+    Some(dc_intl::format(key, &[(name, dc_intl::Arg::Num(count.parse().ok()?))]))
+}
+
+/// "Level 2", the name of a server's Boost level.
+pub(super) fn level_name(tier: u64) -> String {
+    match tier {
+        1 => dc_intl::tr("Level 1").to_owned(),
+        2 => dc_intl::tr("Level 2").to_owned(),
+        3 => dc_intl::tr("Level 3").to_owned(),
+        _ => format!("Level {tier}"),
+    }
+}
+
 /// The message as one text whose links are pressed: `press` gets the link's address (the value `values` gives it) or,
 /// for a hook, its name.
 pub(super) fn linked_message(
@@ -146,6 +232,58 @@ pub(super) fn linked_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a table holds is the message with its values, word for word.
+    #[test]
+    fn a_filled_text_is_its_message() {
+        for text in [
+            "100 Emoji Slots",
+            "50MB File Uploads",
+            "100MB File Uploads",
+            "500MB File Uploads",
+            "Upload up to 30 custom stickers and 150 custom emoji",
+            "Upload up to 60 custom stickers and 250 custom emoji",
+            "Screen share in 1440p/60fps",
+            "Show 18 more sounds",
+            "Hide 18 sounds",
+            "Country/Region: United States",
+            "Adjust the size of the interface. You can also change this with ctrl +/-.",
+            "Allows members to send sounds from server soundboard. Learn more.",
+            "Suppress @everyone and @here",
+            "30 minutes",
+            "8 hours",
+            "24 hours",
+            "14 Boosts",
+            "Settings",
+        ] {
+            assert_eq!(filled(text), text);
+        }
+        for section in crate::ui::permission_spec::GUILD {
+            for permission in section.permissions {
+                let text = filled(permission.description);
+                assert!(!text.is_empty() && !text.contains("[object"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_text_with_a_number_counts_in_its_message() {
+        assert_eq!(counted("30 minutes").as_deref(), Some("30 minutes"));
+        assert_eq!(counted("7 Boosts").as_deref(), Some("7 Boosts"));
+        // A message of its own, and words that only look like a count.
+        assert_eq!(counted("24 hours"), None);
+        assert_eq!(counted("Quiet hours"), None);
+        assert_eq!(level_name(2), "Level 2");
+    }
+
+    #[test]
+    fn the_words_beside_an_element_keep_their_space() {
+        assert_eq!(
+            around_message("TKDIZg", "#general", "channelHook"),
+            ("Posting to\u{a0}".to_owned(), String::new())
+        );
+        assert_eq!(around_message("GFDmd/", "Ann", "authorHook").0, "Started by\u{a0}");
+    }
 
     #[test]
     fn a_message_splits_around_its_link() {

@@ -525,7 +525,7 @@ impl Root {
                                     .text_color(color("--text-default"))
                                     .child(sf_copy(
                                         "1YhkP1",
-                                        "The account is suspended because a guardian turned off access to Discord through the app store's parental controls, not because of a policy violation.",
+                                        "The account is suspended because a guardian turned off access to Discord through the app store’s parental controls, not because of a policy violation.",
                                     )),
                             )
                             .child(
@@ -535,7 +535,7 @@ impl Root {
                                     .text_color(color("--text-muted"))
                                     .child(sf_copy(
                                         "BaI6L4",
-                                        "Ask the guardian to restore access in the app store's parental controls (Apple or Google Play).",
+                                        "Ask the guardian to restore access in the app store’s parental controls (Apple or Google Play).",
                                     )),
                             ),
                     )

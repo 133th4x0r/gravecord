@@ -1516,7 +1516,7 @@ impl Root {
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
                 dc_intl::tr(setting.label),
-                dc_intl::tr(setting.description),
+                &crate::ui::message_text::filled(setting.description),
                 render::plugin_switch(
                     SharedString::from(format!("plugin-setting-{id}-{key}")),
                     value.as_bool().unwrap_or(false),
@@ -1591,7 +1591,7 @@ impl Root {
                 .flex_col()
                 .gap(px(8.))
                 .child(label(dc_intl::tr(setting.label)))
-                .child(subtle(dc_intl::tr(setting.description)))
+                .child(subtle(crate::ui::message_text::filled(setting.description)))
                 .child(div().flex().flex_col().gap(px(4.)).children(
                     options.iter().enumerate().map(|(index, (name, lit))| {
                         let selected = lit.matches(&value);
@@ -1621,7 +1621,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child(dc_intl::tr(name)),
+                                    .child(crate::ui::message_text::filled(name)),
                             )
                     }),
                 ))
@@ -1633,7 +1633,7 @@ impl Root {
                     .flex_col()
                     .gap(px(8.))
                     .child(label(dc_intl::tr(setting.label)))
-                    .child(subtle(dc_intl::tr(setting.description)))
+                    .child(subtle(crate::ui::message_text::filled(setting.description)))
                     .children(field.map(|editor| {
                         let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
                         div()

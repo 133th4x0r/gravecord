@@ -3164,7 +3164,7 @@ impl Root {
                     }))
                     .child(Self::toggle_row(
                         SharedString::from(format!("server-role-{role}-mentionable")),
-                        "Allow anyone to @mention this role",
+                        dc_intl::t("DTXoJQ"),
                         Some(dc_intl::tr("Note: Members with the \"Mention @everyone, @here, and All Roles\" permission will always be able to ping this role.")),
                         mentionable,
                         locked,
@@ -3208,7 +3208,7 @@ impl Root {
                 .iter()
                 .filter(|permission| {
                     dc_intl::tr(permission.title).to_lowercase().contains(&query)
-                        || dc_intl::tr(permission.description).to_lowercase().contains(&query)
+                        || super::message_text::filled(permission.description).to_lowercase().contains(&query)
                 })
                 .collect();
             if rows.is_empty() {
@@ -3282,7 +3282,7 @@ impl Root {
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .text_color(color("--text-subtle"))
-                                        .child(dc_intl::tr(permission.description)),
+                                        .child(super::message_text::filled(permission.description)),
                                 ),
                         )
                         .child(super::settings::plain_switch_with(
@@ -3307,7 +3307,7 @@ impl Root {
         let any = GUILD.iter().any(|section| {
             section.permissions.iter().any(|permission| {
                 dc_intl::tr(permission.title).to_lowercase().contains(&query)
-                    || dc_intl::tr(permission.description).to_lowercase().contains(&query)
+                    || super::message_text::filled(permission.description).to_lowercase().contains(&query)
             })
         });
         if !any {
@@ -3551,10 +3551,10 @@ impl Root {
                 title: dc_intl::tr("Add members").into(),
                 subtitle: Some(
                     div()
-                        .flex()
-                        .flex_wrap()
-                        .child("Select up to 30 members to add to role\u{a0}")
-                        .child(div().font_weight(FontWeight(600.)).child(role_name))
+                        .child(super::message_text::bold_message(
+                            "qP+nuZ",
+                            &[("numMembers", dc_intl::Arg::Num(30.)), ("roleName", dc_intl::Arg::shown(&role_name))],
+                        ))
                         .into_any_element(),
                 ),
                 body: Some(

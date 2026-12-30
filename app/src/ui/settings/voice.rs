@@ -1379,6 +1379,7 @@ impl Root {
             .iter()
             .filter(|child| self.voice_row_shown(child.key()))
             .filter_map(node_title)
+            .map(dc_intl::tr)
             .collect();
         let limit = if self.voice_custom_profile() { 3 } else { 2 };
         collapsed_subtitle(&titles, limit)
@@ -2190,7 +2191,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(label_text(label))
+                .child(label_text(dc_intl::tr(label)))
                 .child(
                     div()
                         .text_size(px(14.))
@@ -2207,7 +2208,7 @@ impl Root {
                 )
                 .into_any_element()
         } else if description.is_empty() {
-            label_text(label).into_any_element()
+            label_text(dc_intl::tr(label)).into_any_element()
         } else {
             super::render::label_block(label, false, description).into_any_element()
         };

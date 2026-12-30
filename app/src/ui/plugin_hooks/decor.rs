@@ -1268,7 +1268,7 @@ impl Root {
                 div()
                     .text_size(px(14.))
                     .text_color(color("--text-default"))
-                    .child(format!("Created by @{name}"))
+                    .child(dc_intl::msg!("+3iypQ", username = format!("@{name}")))
             }))
             .children(active_preset.map(|preset| {
                 let id = preset.id.clone();

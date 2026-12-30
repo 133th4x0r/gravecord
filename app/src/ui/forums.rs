@@ -3686,9 +3686,9 @@ impl Root {
         } else {
             match view.results.as_ref().map(Vec::len) {
                 Some(0) => dc_intl::tr("No matching posts").to_owned(),
-                Some(count) => format!(
-                    "{count} {} with \"{query}\"",
-                    if count == 1 { "post" } else { "posts" }
+                Some(count) => dc_intl::format(
+                    "tBz/8b",
+                    &[("numPosts", dc_intl::Arg::Num(count as f64)), ("query", dc_intl::Arg::shown(&query))],
                 ),
                 None => dc_intl::tr("No matching posts").to_owned(),
             }

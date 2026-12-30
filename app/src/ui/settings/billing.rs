@@ -191,21 +191,19 @@ fn lose_text(item: Lose, tier: PremiumType) -> &'static str {
     let classic = tier == PremiumType::Classic;
     match item {
         // `xCaYwE` / `gpqr+n`
-        Lose::Profile if classic => "An animated avatar and exclusive Nitro badge",
-        Lose::Profile => {
-            "Customizing your profile with an animated avatar, profile banner, or profile theme"
-        }
+        Lose::Profile if classic => dc_intl::t("xCaYwE"),
+        Lose::Profile => dc_intl::t("gpqr+n"),
         // `couiKJ` / `0hUHi6`
-        Lose::EmojiStickers if classic => "Access to custom emoji across all of your servers",
-        Lose::EmojiStickers => "Access to custom emoji and stickers across all of your servers",
+        Lose::EmojiStickers if classic => dc_intl::t("couiKJ"),
+        Lose::EmojiStickers => dc_intl::t("0hUHi6"),
         // `K4Hv69` / `wRxEDW`
-        Lose::Boost if classic => "Your 30% Boost discount",
-        Lose::Boost => "Your 2 free Boosts and 30% Boost discount",
+        Lose::Boost if classic => dc_intl::t("K4Hv69"),
+        Lose::Boost => dc_intl::t("wRxEDW"),
         // `wK04T1`
-        Lose::ScreenShare => "Higher screen share quality",
+        Lose::ScreenShare => dc_intl::t("wK04T1"),
         // `GsOFRJ` / `wFWO6D`
-        Lose::Uploads if tier == PremiumType::Nitro => "Bigger uploads and longer messages",
-        Lose::Uploads => "Bigger uploads",
+        Lose::Uploads if tier == PremiumType::Nitro => dc_intl::t("GsOFRJ"),
+        Lose::Uploads => dc_intl::t("wFWO6D"),
     }
 }
 

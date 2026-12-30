@@ -917,7 +917,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-muted"))
-                            .child(dc_intl::tr(text)),
+                            .child(super::message_text::filled(text)),
                     )
                     .into_any_element()
             })

@@ -669,9 +669,9 @@ fn checklist_items(requirements: &Value, guild: Id, partnered: bool) -> Vec<Item
         },
         description: if pending {
             Row::Text(if flag("size") {
-                "Servers in Discovery must meet certain activity requirements. This takes time to calculate for newer or smaller servers, so check back in about a week.".to_owned()
+                dc_intl::t("ALtXIF").to_owned()
             } else {
-                "We\u{2019}re unable to calculate your server\u{2019}s activity metrics until your server has at least 200 members. Servers in Discovery must meet certain activity requirements.".to_owned()
+                dc_intl::msg!("6S/96D", minMembers = 200)
             })
         } else if healthy {
             Row::Text(dc_intl::tr("Your community metrics look good! Your server has enough members that regularly visit and talk.").to_owned())
@@ -687,13 +687,13 @@ fn checklist_items(requirements: &Value, guild: Id, partnered: bool) -> Vec<Item
         .is_none_or(|properties| properties.is_empty());
     let mut bad = Vec::new();
     if nsfw["channels"].is_array() || nsfw["channels_banned_keywords"].is_object() {
-        bad.push("You need to change one or more channel names".to_owned());
+        bad.push(dc_intl::t("T+DQYY").to_owned());
     }
     if nsfw["name"].is_string() {
-        bad.push("You need to change your server name".to_owned());
+        bad.push(dc_intl::t("KVD8E3").to_owned());
     }
     if nsfw["description"].is_string() {
-        bad.push("You need to change your description".to_owned());
+        bad.push(dc_intl::t("/W9Kel").to_owned());
     }
     if ["icon", "discovery_splash", "invite_splash", "banner"]
         .iter()
@@ -740,10 +740,9 @@ fn checklist_items(requirements: &Value, guild: Id, partnered: bool) -> Vec<Item
     items
 }
 
-/// The words the page falls back on when the server sends none (`aTVNes`).
+/// The words the page falls back on when the server sends none.
 fn generic_error() -> String {
-    "Oops! You've caught an ultra rare error. This is probably our fault, so please try again or check our status page."
-        .to_owned()
+    dc_intl::t("aTVNes").to_owned()
 }
 
 /// `GUILD_DISCOVERY_SPLASH`: where a saved banner lives.

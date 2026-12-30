@@ -255,11 +255,7 @@ pub(in crate::ui) fn event_status(
 
 /// `1 person is interested`, `2 people are interested`: the plural rule of the detail's count line.
 pub(super) fn interested_sentence(count: i64) -> String {
-    if count == 1 {
-        "1 person is interested".to_owned()
-    } else {
-        format!("{count} people are interested")
-    }
+    dc_intl::format("+DLsD8", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 impl Root {

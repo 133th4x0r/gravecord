@@ -572,7 +572,7 @@ impl Root {
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
                     .child(
-                        "Users can Follow this channel in their own servers. Posts you \"Publish\" from this channel will appear in those servers. Learn more.",
+                        dc_intl::t("tI7KNX"),
                     )
             }))
             // Neither an Announcement channel nor a Stage has the private switch (`renderPrivacyOptions`).

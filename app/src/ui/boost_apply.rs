@@ -212,7 +212,7 @@ fn tier_label(tier: u64) -> String {
     if tier == 0 {
         dc_intl::tr("No Level").to_owned()
     } else {
-        format!("Level {tier}")
+        super::message_text::level_name(tier)
     }
 }
 

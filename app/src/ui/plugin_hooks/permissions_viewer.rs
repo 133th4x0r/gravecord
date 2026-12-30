@@ -64,20 +64,22 @@ fn all_bits() -> u64 {
 }
 
 /// `guildPermissionSpecMap[bit]`: the title and description of a permission.
-fn spec(bit: u32) -> (&'static str, &'static str) {
+fn spec(bit: u32) -> (&'static str, gpui::SharedString) {
     let flag = 1u64 << bit;
     super::super::permission_spec::GUILD
         .iter()
         .flat_map(|section| section.permissions.iter())
         .find(|permission| permission.flag == flag)
-        .map(|permission| (dc_intl::tr(permission.title), dc_intl::tr(permission.description)))
+        .map(|permission| {
+            (dc_intl::tr(permission.title), super::super::message_text::filled(permission.description))
+        })
         .or_else(|| {
             HIDDEN_SPECS
                 .iter()
                 .find(|(hidden, _, _)| *hidden == bit)
-                .map(|(_, title, description)| (dc_intl::tr(title), dc_intl::tr(description)))
+                .map(|(_, title, description)| (dc_intl::tr(title), dc_intl::tr(description).into()))
         })
-        .unwrap_or(("", ""))
+        .unwrap_or_default()
 }
 
 /// `PermissionOverwriteType`.
@@ -717,7 +719,7 @@ impl Root {
                             .child(self.with_tip(
                                 format!("permissions-viewer-info-tip-{bit}"),
                                 super::super::tooltip::Tip::body(
-                                    super::super::tooltip::Body::Text(description.into()),
+                                    super::super::tooltip::Body::Text(description),
                                     super::super::tooltip::Side::Top,
                                 ),
                                 info,

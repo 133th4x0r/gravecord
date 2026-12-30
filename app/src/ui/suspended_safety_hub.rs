@@ -159,7 +159,7 @@ impl AgeVerificationMethod {
             ),
             Self::IdVerification => age_copy(
                 "ZdmRwW",
-                "Scan your ID and take a selfie to confirm it's you. Both are deleted right after confirmation and never linked to your account.",
+                "Scan your ID and take a selfie to confirm it’s you. Both are deleted right after confirmation and never linked to your account.",
             ),
             Self::GoogleWallet => age_copy(
                 "dah4bF",
@@ -1146,7 +1146,7 @@ impl Root {
                                 .text_color(color("--text-feedback-info"))
                                 .child(age_copy(
                                     "ar3a3q",
-                                    "The information you provide is only used to confirm your age group, then it's deleted.",
+                                    "The information you provide is only used to confirm your age group, then it’s deleted.",
                                 )),
                         ),
                 )

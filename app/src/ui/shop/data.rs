@@ -1919,7 +1919,9 @@ pub const GENERIC_CLAIM_ERROR: &str =
     "There was an error claiming this item. Please try again later.";
 
 /// The legal line of the Orbs checkout (`IP93kX` of module 854461, `OrbsRedemption`).
-pub const ORB_LEGAL: &str = "By clicking 'Claim with Orbs', you agree to the Paid Services Terms. Claiming an item from the Shop means you're claiming a limited license to use this item on Discord, learn more here. Orbs redemptions are non-refundable.";
+pub fn orb_legal() -> String {
+    dc_intl::msg!("IP93kX", purchaseButtonText = dc_intl::t("wmcDyu"))
+}
 
 /// "Bundle includes: ..." (`q` of module 355735): a decoration, a profile effect and a nameplate by name with their type
 /// as the label, profile frames left out; joined with " & ", or with commas and a last " & " once a nameplate is in.
@@ -2055,9 +2057,7 @@ pub fn collected_copy(product: &Product, consumed: bool) -> Collected {
         } else {
             Collected {
                 title: dc_intl::tr("Nitro Credit Acquired").to_owned(),
-                subtitle: format!(
-                    "Your {days}-day Nitro credit will be used automatically at the end of your current billing cycle. Learn more."
-                ),
+                subtitle: dc_intl::msg!("fI1nL2", duration = dc_intl::format("Cz1G97", &[("days", dc_intl::Arg::Num(f64::from(days)))])),
                 buttons: vec![
                     (dc_intl::tr("Close"), false, CollectedAction::Close),
                     (dc_intl::tr("View Credits"), true, CollectedAction::ViewCredits),

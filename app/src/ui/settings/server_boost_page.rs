@@ -164,7 +164,7 @@ impl Root {
             .when(tier > 0, |this| {
                 this.child(div().size(px(4.)).rounded_full().bg(color("--text-muted")))
                     .child(text(
-                        format!("Level {tier}"),
+                        crate::ui::message_text::level_name(tier),
                         12.,
                         16.,
                         600.,
@@ -248,7 +248,10 @@ impl Root {
         let open_extra = self
             .settings_extra
             .boost_faq
-            .map_or(0., |index| 12. + 18. * answer_lines(dc_intl::tr(ANSWERS[index]).chars().count()));
+            .map_or(0., |index| {
+                let answer = if index == 1 { dc_intl::t("8zlqlD") } else { dc_intl::tr(ANSWERS[index]) };
+                12. + 18. * answer_lines(answer.chars().count())
+            });
         let mut page = div().relative().w_full();
         page = page
             .child(at(0., 49.).child(icon("boost_gem", 24., "--text-strong")))
@@ -321,7 +324,7 @@ impl Root {
                             .child(icon("boost_gem", 24., "--white")),
                     )
                     .child(at(66., 13.).child(text(
-                        "Get 2 Boosts with Nitro!",
+                        dc_intl::format("Idh1Vs", &[("count", dc_intl::Arg::Num(2.))]),
                         16.,
                         20.,
                         600.,
@@ -653,13 +656,13 @@ impl Root {
                     .flex_col()
                     .items_center()
                     .child(text(
-                        format!("Level {}", level + 1),
+                        crate::ui::message_text::level_name(level as u64 + 1),
                         20.,
                         24.,
                         600.,
                         "--text-default",
                     ))
-                    .child(text(*boosts, 14., 18., 500., "--text-muted")),
+                    .child(text(crate::ui::message_text::filled(boosts), 14., 18., 500., "--text-muted")),
             );
         }
         let mut row = head + 75.;

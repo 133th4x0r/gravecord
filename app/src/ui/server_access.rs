@@ -362,7 +362,7 @@ impl Root {
                 state.error = Some(
                     report["body"]["message"]
                         .as_str()
-                        .unwrap_or("Oops! You've caught an ultra rare error. This is probably our fault, so please try again or check our status page.")
+                        .unwrap_or(dc_intl::t("aTVNes"))
                         .to_owned(),
                 );
             }
@@ -886,7 +886,7 @@ impl Root {
             pills = pills.child(if full {
                 self.with_tip(
                     format!("access-rule-pill-tip-{group_name}-{index}"),
-                    Tip::text("You can only add up to 16 rules", Side::Top),
+                    Tip::body(Body::Text(dc_intl::msg!("tU718E", number = 16).into()), Side::Top),
                     pill,
                     cx,
                 )
@@ -1995,7 +1995,7 @@ impl Root {
 
     /// The X on an option: the last one stays as an empty one.
     fn clear_choice(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (editor, subscription) = self.field_editor("Option 1".to_owned(), "", 150, false, cx);
+        let (editor, subscription) = self.field_editor(dc_intl::msg!("EcaRWt", value = 1), "", 150, false, cx);
         if let Some(dialog) = self.access_mut().and_then(|state| state.dialog.as_mut()) {
             if index < dialog.choices.len() {
                 dialog.choices.remove(index);

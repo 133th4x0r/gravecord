@@ -48,13 +48,14 @@ pub(in crate::ui) fn claim_partner_reward_request(promo_id: &str) -> Request {
     }
 }
 
+/// A tier's name, how many gifts reach it and its art.
 const TIERS: [(&str, &str, &str); 6] = [
-    ("Patron", "Gifted 1x", "gift-box"),
-    ("Champion", "Gifted 2x", "gift-champion"),
-    ("Luminary", "Gifted 3x", "gift-luminary"),
-    ("Icon", "Gifted 6x", "gift-icon"),
-    ("Hero", "Gifted 10x", "gift-hero"),
-    ("Legend", "Gifted 20x", "gift-legend"),
+    ("Patron", "1", "gift-box"),
+    ("Champion", "2", "gift-champion"),
+    ("Luminary", "3", "gift-luminary"),
+    ("Icon", "6", "gift-icon"),
+    ("Hero", "10", "gift-hero"),
+    ("Legend", "20", "gift-legend"),
 ];
 
 fn text(
@@ -116,7 +117,7 @@ impl Root {
                         .items_center()
                         .text_center()
                         .child(text(dc_intl::tr(name), 14., 18., 600., "--text-muted"))
-                        .child(text(*count, 12., 16., 400., "--text-muted")),
+                        .child(text(dc_intl::msg!("qvx9E4", count = count), 12., 16., 400., "--text-muted")),
                 );
         }
         card = card.child(

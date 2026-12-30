@@ -364,6 +364,10 @@ pub(super) fn rgb(red: u32, green: u32, blue: u32) -> Hsla {
     rgba((red << 24) | (green << 16) | (blue << 8) | 0xff).into()
 }
 
+/// The Orbs card's text, a message with the multiplier in it: "Grow your stash with monthly Orb drops and a 1.2x
+/// multiplier on Quest Rewards."
+const ORBS_BODY: &str = "djzJx6";
+
 /// One bento box (`container_pmhtZL`): the text, the button, and which side the art sits on.
 struct Bento {
     id: &'static str,
@@ -417,7 +421,7 @@ const WHATS_NEW: [Bento; 3] = [
         youtube: false,
         caption: Some("BETA"),
         title: "Unlock more Orbs with Nitro",
-        body: "Grow your stash with monthly Orb drops and a 1.2x multiplier on Quest Rewards.",
+        body: ORBS_BODY,
         link: None,
         button: Some("Check it out"),
         poster: "https://cdn.discordapp.com/assets/content/de126b095fb3d2353650e750d46c54b7156297482f9205ca1645a45fb0082169.png",
@@ -1370,6 +1374,8 @@ impl Root {
                     .text_color(color("--text-strong"))
                     .child(if item.youtube {
                         super::message_text::split_message(item.body, &[], "$link").0
+                    } else if item.body == ORBS_BODY {
+                        dc_intl::msg!(ORBS_BODY, bonusOrbMultiplier = "1.2")
                     } else {
                         dc_intl::tr(item.body).to_owned()
                     })

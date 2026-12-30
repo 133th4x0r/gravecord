@@ -1952,7 +1952,7 @@ impl Root {
                                         .text_size(px(16.))
                                         .line_height(px(20.))
                                         .text_color(color("--text-muted"))
-                                        .child("You haven't banned anybody... but if and when you must, do not hesitate!"),
+                                        .child(super::message_text::plain_message("zfCsAw")),
                                 ),
                         )
                     })

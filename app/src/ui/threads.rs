@@ -1139,16 +1139,18 @@ impl Root {
             // `subtext_yRVHqK` is a `body-sm/normal` flex row: 18px tall (the 16px avatar is shorter than the line).
             let mut row = line().h(px(18.));
             if let Some(owner) = owner {
+                let (before, after) =
+                    super::message_text::around_message("GFDmd/", owner.display_name(), "authorHook");
+                let before = before.trim_end();
                 row = row
                     .child(self.thread_avatar(&owner, 16., cx).mr(px(8.)))
                     // `GFDmd/` "Started by {authorHook}": the words stay `text-default`; the name is
                     // `startedByName_yRVHqK` (semibold, 4px in, at most 150px) in the member's role colour.
-                    .child(div().flex_none().child("Started by"))
+                    .when(!before.is_empty(), |row| row.child(div().flex_none().mr(px(4.)).child(before.to_owned())))
                     .child(
                         div()
                             .flex_none()
                             .max_w(px(150.))
-                            .ml(px(4.))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -1156,6 +1158,7 @@ impl Root {
                             .text_color(self.guild_author_color(owner.id, "--text-default"))
                             .child(self.role_named(&owner, owner.display_name().to_owned())),
                     )
+                    .when(!after.is_empty(), |row| row.child(div().flex_none().child(after)))
                     // `.bullet_yRVHqK`: `--background-mod-muted`, 8px each side.
                     .child(
                         div()

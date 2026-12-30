@@ -848,7 +848,7 @@ impl Root {
             let (heading, body) = match named {
                 Some(name) => (
                     dc_intl::msg!("+1WAFb", categoryName = name),
-                    "Try searching for something else or see results from all categories.",
+                    dc_intl::t("JaLoFF"),
                 ),
                 None => (
                     dc_intl::t("Ivw1Is").to_owned(),

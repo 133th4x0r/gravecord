@@ -1729,7 +1729,7 @@ impl Root {
                             None
                         };
                         let found = holds(dc_intl::tr(permission.title), query)
-                            || holds(dc_intl::tr(permission.description), query)
+                            || holds(&super::message_text::filled(permission.description), query)
                             || holds(dc_intl::tr(section.title), query)
                             || mark.is_some_and(|mark| holds(mark, query));
                         if !found {
@@ -1876,7 +1876,7 @@ impl Root {
                                 18.,
                                 400.,
                                 "--text-subtle",
-                                dc_intl::tr(permission.description).to_owned(),
+                                super::message_text::filled(permission.description).to_string(),
                             ))
                             .child(chips),
                     );

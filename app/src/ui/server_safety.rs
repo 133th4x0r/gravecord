@@ -25,12 +25,6 @@ const MEMBERS_FEATURE: &str = "ENABLED_MODERATION_EXPERIENCE_FOR_NON_COMMUNITY";
 const PRUNE_FEATURE: &str = "PRUNE_REQUIRES_ADMIN";
 const RAID_FEATURE: &str = "NON_COMMUNITY_RAID_ALERTS";
 const COMMUNITY_ONLY: &str = "This option is not available for Community Servers.";
-/// `iuRk2j`, its last sentence in `$b`.
-const VERIFICATION_TEXT: &str = "Members of the server must meet the following criteria before they can send messages in text channels or initiate a direct message conversation. If a member has an assigned role and server onboarding is not enabled, this does not apply. We recommend setting a verification level for a Community Server.";
-
-fn recommendation_range() -> std::ops::Range<usize> {
-    VERIFICATION_TEXT.find("We recommend").unwrap_or(0)..VERIFICATION_TEXT.len()
-}
 
 /// One option of a picker (`w3`): its value, words and the mark at its left.
 pub(super) struct Option3 {
@@ -74,15 +68,14 @@ fn verification_options(community: bool) -> Vec<Option3> {
         Option3 {
             value: 2,
             title: dc_intl::t("WwNoR4"),
-            description: "Must also be registered on Discord for longer than 5 minutes.".to_owned(),
+            description: dc_intl::msg!("VS14ga", min = 5),
             mark: Some("--status-warning"),
             disabled: false,
         },
         Option3 {
             value: 3,
             title: dc_intl::tr("High"),
-            description: "Must also be a member of this server for longer than 10 minutes."
-                .to_owned(),
+            description: dc_intl::msg!("r+b3I4", min = 10),
             mark: Some("--orange-360"),
             disabled: false,
         },
@@ -913,13 +906,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child(gpui::StyledText::new(VERIFICATION_TEXT).with_highlights([(
-                        recommendation_range(),
-                        gpui::HighlightStyle {
-                            font_weight: Some(FontWeight(600.)),
-                            ..Default::default()
-                        },
-                    )])),
+                    .child(super::message_text::bold_message("iuRk2j", &[])),
             )
             .child(self.safety_picker(
                 guild,
@@ -1085,7 +1072,7 @@ mod tests {
     #[test]
     fn the_strong_sentence_is_the_recommendation() {
         assert_eq!(
-            &VERIFICATION_TEXT[recommendation_range()],
+            super::super::message_text::tagged_texts("iuRk2j", "$b").concat(),
             "We recommend setting a verification level for a Community Server."
         );
     }

@@ -1145,7 +1145,7 @@ impl Root {
                     data::LANGUAGES
                         .iter()
                         .find(|(known, _)| *known == code)
-                        .map_or_else(|| code.to_owned(), |(_, name)| (*name).to_owned())
+                        .map_or_else(|| code.to_owned(), |(_, name)| dc_intl::tr(name).to_owned())
                 }
             })
             .collect();

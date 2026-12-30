@@ -809,15 +809,7 @@ impl Root {
                     }
                     if !wizard.permissions_met {
                         list = list.child(Self::wizard_check(
-                            gpui::StyledText::new("Disable risky permissions for @everyone")
-                                .with_highlights([(
-                                    30..39,
-                                    gpui::HighlightStyle {
-                                        font_weight: Some(FontWeight(600.)),
-                                        ..Default::default()
-                                    },
-                                )])
-                                .into_any_element(),
+                            super::message_text::bold_message("IYQeOA", &[]).into_any_element(),
                             dc_intl::tr("This will remove the following permissions from the @everyone role: Administrator, Manage Server, Manage Channels, Manage Roles, Kick Members, Ban Members, Manage Messages, and Mention @everyone, @here, and All Roles."),
                         ));
                         list = list.child(
@@ -1214,17 +1206,13 @@ impl Root {
             .into_any_element()
     }
 
-    fn community_strong(text: &'static str, range: std::ops::Range<usize>) -> AnyElement {
-        gpui::StyledText::new(text)
-            .with_highlights([(
-                range,
-                gpui::HighlightStyle {
-                    color: Some(color("--text-strong").into()),
-                    font_weight: Some(FontWeight(600.)),
-                    ..Default::default()
-                },
-            )])
-            .into_any_element()
+    fn community_strong(key: &str) -> AnyElement {
+        let style = gpui::HighlightStyle {
+            color: Some(color("--text-strong").into()),
+            font_weight: Some(FontWeight(600.)),
+            ..Default::default()
+        };
+        super::message_text::styled_message(key, &[], "featureHook", style).into_any_element()
     }
 
     /// The page (`c1`).
@@ -1404,19 +1392,13 @@ impl Root {
                         "community_analytics",
                         color("--green-360"),
                         dc_intl::tr("Grow your community"),
-                        Self::community_strong(
-                            "Apply to be in Server Discovery so more people can find your server directly on Discord.",
-                            15..31,
-                        ),
+                        Self::community_strong("A6G7ak"),
                     ))
                     .child(Self::community_card(
                         "community_analytics",
                         color("--platform-partner"),
                         dc_intl::tr("Keep members engaged"),
-                        Self::community_strong(
-                            "Access tools like Server Insights that can better help you moderate and keep your server engaged.",
-                            18..33,
-                        ),
+                        Self::community_strong("ZLgfVG"),
                     ))
                     .child(Self::community_card(
                         "community_info",

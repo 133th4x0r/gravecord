@@ -2393,7 +2393,7 @@ impl Root {
                     .children(notice)
                     .child(item)
                     .child(method)
-                    .child(text(12., 16., 400., "--text-muted").child(data::ORB_LEGAL)),
+                    .child(text(12., 16., 400., "--text-muted").child(data::orb_legal())),
             )
             .child(
                 div()

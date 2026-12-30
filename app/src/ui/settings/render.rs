@@ -181,7 +181,13 @@ pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
         .filter(|(_, style)| *style == dc_intl::parts::Style::Link)
         .map(|(part, _)| *part)
         .collect();
-    for (part, style, place) in dc_intl::parts::linked(&english) {
+    let parts = match runs {
+        [(text, false)] if !text.starts_with('\u{2}') => {
+            vec![(crate::ui::message_text::filled(text).to_string(), dc_intl::parts::Style::Plain, 0)]
+        }
+        _ => dc_intl::parts::linked(&english),
+    };
+    for (part, style, place) in parts {
         let start = text.len();
         let (link, bold) = (
             style == dc_intl::parts::Style::Link,
@@ -317,7 +323,7 @@ fn label_block_with(
                 .line_height(px(20.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-strong"))
-                .child(dc_intl::tr(label)),
+                .child(crate::ui::message_text::filled(label)),
         )
         .when(badge, |this| this.child(super::badge(badge_text(label))));
     let line = match title {
@@ -1012,7 +1018,7 @@ impl Root {
             .unwrap_or(0);
         let labels: Vec<SharedString> = options
             .iter()
-            .map(|option| dc_intl::tr(option).into())
+            .map(|option| crate::ui::message_text::filled(option))
             .collect();
         self.select_with_list(key, open_key, &labels, current, captured, width, cx)
     }
@@ -1435,7 +1441,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child(legend)
+                            .child(dc_intl::tr(legend))
                     }))
                     .child(
                         div()
@@ -1451,7 +1457,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-muted"))
-                                    .child(group)
+                                    .child(dc_intl::tr(group))
                             }))
                             .children(rows),
                     )

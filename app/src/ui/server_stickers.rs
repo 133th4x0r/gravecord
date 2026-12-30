@@ -1487,15 +1487,14 @@ impl Root {
                             .child(dc_intl::tr(TITLES[tier])),
                     )
                     .when(!card.locked, |this| {
-                        let free = slots_free(stickers.len(), tier);
-                        let total = ADDITIONAL[tier];
-                        let word = if total == 1 { "slot" } else { "slots" };
+                        let free = dc_intl::Arg::Num(slots_free(stickers.len(), tier) as f64);
+                        let total = dc_intl::Arg::Num(ADDITIONAL[tier] as f64);
                         this.child(
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-default"))
-                                .child(format!("{free} of {total} {word} available")),
+                                .child(dc_intl::format("ZLoNtm", &[("numAvailable", free), ("numTotal", total)])),
                         )
                     }),
             )

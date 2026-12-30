@@ -1049,7 +1049,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child("CONNECTED TEENS \u{2014} 0 OF 8"),
+                            .child(dc_intl::msg!("pu6/U0", count = 0, max = 8)),
                     )
                     .child(div().p(px(32.)).flex().justify_center().child(muted(
                         dc_intl::tr("No family members connected yet."),

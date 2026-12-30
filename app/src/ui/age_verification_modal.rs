@@ -687,7 +687,7 @@ impl Root {
                                             .text_color(color("--text-muted"))
                                             .child(av_copy(
                                                 "ARmJ0M",
-                                                "Use a driver's license, passport, or other government ID.",
+                                                "Use a driver’s license, passport, or other government ID.",
                                             )),
                                     ),
                             ),

@@ -2758,7 +2758,8 @@ impl Root {
                     ("boost_gem", dc_intl::tr("2 Server Boosts")),
                     ("golive_tab_screen", "HD Screen Share"),
                     ("nitroplan_1gb_uploads", "500MB File Uploads"),
-                ];
+                ]
+                .map(|(art, text)| (art, crate::ui::message_text::filled(text)));
                 div()
                     .id("leave-squad-modal")
                     .w(px(480.))

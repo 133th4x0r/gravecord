@@ -775,7 +775,7 @@ impl Root {
             .map(|label| measure(window, label, 14., 400.) + TRAIT_CHROME)
             .collect();
         // The measuring chip reads "+ 1N more", the item count with a 1 in front of it.
-        let probe = format!("+ 1{} more", profile.traits.len());
+        let probe = dc_intl::msg!("vGclWm", count = format!("1{}", profile.traits.len()));
         let overflow = measure(window, &probe, 14., 400.) + TRAIT_CHROME;
         let last = last_visible(&widths, TRAIT_LINES, limit, overflow);
         let hidden = profile.traits.len() - (last + 1);

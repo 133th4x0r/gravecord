@@ -25,11 +25,10 @@ use dc_webhost::{
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, FontWeight, HighlightStyle, Image, ImageFormat, IntoElement, KeyDownEvent,
+    Focusable as _, FontWeight, Image, ImageFormat, IntoElement, KeyDownEvent,
     ObjectFit, Pixels, Render, SharedString, StyledText, Window, WindowControlArea, canvas,
     deferred, div, fill, img, prelude::*, px, rgba, size,
 };
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -1491,17 +1490,6 @@ pub(super) fn body(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// A paragraph with one bold run.
-pub(super) fn rich(text: &str, bold: Range<usize>) -> StyledText {
-    StyledText::new(text.to_owned()).with_highlights(vec![(
-        bold,
-        HighlightStyle {
-            font_weight: Some(FontWeight(600.)),
-            ..Default::default()
-        },
-    )])
-}
-
 /// `textButton`: a link-colored 14px button.
 pub(super) fn text_button(id: &'static str, label: &str) -> gpui::Stateful<gpui::Div> {
     div()
@@ -2173,10 +2161,7 @@ impl LoginView {
                             // The panel's `errorMessage` takes the description's place (module 785161).
                             .child(match self.qr_notice {
                                 Some(notice) => notice.into_any_element(),
-                                None => rich(
-                                    "Scan this with the Discord mobile app to log in instantly.",
-                                    19..37,
-                                )
+                                None => super::message_text::bold_message("Qq+A6i", &[])
                                 .into_any_element(),
                             }),
                     )

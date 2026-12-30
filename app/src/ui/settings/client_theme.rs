@@ -1912,7 +1912,7 @@ impl Root {
                         .child(
                             text(14., 400., "--text-default")
                                 .pt(px(8.))
-                                .child("Get Nitro and make Discord yours with unique colors."),
+                                .child(dc_intl::t("G8yQXi")),
                         ),
                 )
                 .child(
