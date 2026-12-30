@@ -944,6 +944,31 @@ fn numbers_are_written_as_intl_writes_them() {
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A count that is written in the language's grouping before a message takes it stays that number: "509.333" is not
+/// 509 and a third, and it has the plural form of a large number.
+#[test]
+fn a_grouped_number_in_a_message_stays_what_it_is() {
+    let number = own_value("{n, number}");
+    let plural = own_value("{n, plural, one {# one} few {# few} many {# many} other {# other}}");
+    let print = |code: &str, value: &serde_json::Value, given: &str| {
+        let nodes = ast::parse(value).unwrap();
+        format::plain(&nodes, &[("n", Arg::from(given))], locale_data::formatters(code))
+    };
+    for code in locales() {
+        for value in [7, 999, 1_420, 509_333, 2_705_459] {
+            let written = count_in(code, value);
+            assert_eq!(print(code, &number, &written), written, "{code}");
+            assert_eq!(print(code, &number, &value.to_string()), written, "{code}");
+            assert!(print(code, &plural, &written).starts_with(&written), "{code}");
+        }
+    }
+    assert_eq!(print("de", &number, "509.333"), "509.333");
+    assert_eq!(print("ru", &plural, &count_in("ru", 1_002)), format!("{} few", count_in("ru", 1_002)));
+    assert_eq!(print("de", &number, "1.5"), "1,5");
+    assert_eq!(print("de", &number, "1,5"), "1,5");
+    assert_eq!(print("en-US", &number, "1.234"), "1.234");
+}
+
 /// Amounts and exponents of a billing answer are not checked before they are shown.
 #[test]
 fn a_price_that_makes_no_sense_is_still_written() {
