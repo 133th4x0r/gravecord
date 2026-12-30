@@ -939,6 +939,10 @@ fn own_messages_stand_beside_the_official_ones() {
     assert_eq!(resolve("View Poll", "tr", None), Resolved::One("Anketi Görüntüle"));
     let (locale, _, message) = entry_in("tr", None, "ufIDIx").unwrap();
     assert_eq!((locale, message.text.as_deref()), ("tr", Some("Kazanan yanıt")));
+    // Latin American Spanish reads the Spanish ones, and writes its own numbers in them.
+    assert_eq!(resolve("Update channel", "es-419", None), resolve("Update channel", "es-ES", None));
+    let (locale, _, message) = entry_in("es-419", None, "splash.starting").unwrap();
+    assert_eq!((locale, message.text.as_deref()), ("es-419", Some("Iniciando\u{2026}")));
     // A text an official message reads as well is found by its key alone.
     assert_eq!(en_us_text("gravecord.open"), Some("Open"));
     assert!(keys_of("Open").all(|key| !key.contains('.')));
