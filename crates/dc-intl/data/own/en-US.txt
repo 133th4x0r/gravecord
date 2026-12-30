@@ -1956,6 +1956,7 @@ plugin.fix-youtube-embeds.block-ads = Block Ads
 plugin.fix-youtube-embeds.block-ads-about = Blocks ads in YouTube embeds and WatchTogether. Video may take some seconds to load, due to YouTube's anti-ad measures
 plugin.fix-youtube-embeds.youtube-description = Youtube Description
 plugin.fix-youtube-embeds.youtube-description-about = Adds descriptions to youtube video embeds
+plugin.flatten-copy-server-info = Moves the Copy Server Info submenu items back into the server context menu.
 plugin.follow-voice-user = Follow a friend in voice chat.
 plugin.follow-voice-user.only-when-in-voice = Only When In Voice
 plugin.follow-voice-user.only-when-in-voice-about = Only follow the user when you are in a voice channel

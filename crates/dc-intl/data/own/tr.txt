@@ -2237,6 +2237,7 @@ plugin.fix-youtube-embeds.block-ads = Reklamları engelle
 plugin.fix-youtube-embeds.block-ads-about = YouTube gömülerinde ve WatchTogether'da reklamları engeller. YouTube'un reklam engelleyici önlemleri yüzünden videonun yüklenmesi birkaç saniye sürebilir
 plugin.fix-youtube-embeds.youtube-description = YouTube açıklaması
 plugin.fix-youtube-embeds.youtube-description-about = YouTube video gömülerine açıklama ekler
+plugin.flatten-copy-server-info = Sunucu Bilgilerini Kopyala alt menüsündeki satırları sunucu menüsüne geri taşır.
 plugin.follow-voice-user = Sesli sohbette bir arkadaşını takip et.
 plugin.follow-voice-user.only-when-in-voice = Sadece ses kanalındayken
 plugin.follow-voice-user.only-when-in-voice-about = Kullanıcıyı sadece sen de bir ses kanalındayken takip et

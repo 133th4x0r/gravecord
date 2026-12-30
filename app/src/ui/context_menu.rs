@@ -476,6 +476,9 @@ pub(super) enum Act {
     PluginPinDeleteCategory,
     /// Not in the pinned client: NewGuildSettings' row (`plugin_hooks/new_guild_settings.rs`).
     PluginApplyNewGuildSettings,
+    /// Not in the pinned client: FlattenCopyServerInfo's rows (`plugin_hooks/flatten_copy_server_info.rs`).
+    PluginCopyServerIcon,
+    PluginCopyServerBanner,
     /// Not in the pinned client: GreetStickerPicker's rows: Message mode (true) or Greet, and a sticker by its place
     /// (`plugin_hooks/greet_sticker_picker.rs`).
     PluginGreetMode(bool),
@@ -694,7 +697,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 282] = [
+    pub(super) const ALL: [Act; 284] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -852,6 +855,8 @@ impl Act {
         Act::PluginPinCategoryDown,
         Act::PluginPinDeleteCategory,
         Act::PluginApplyNewGuildSettings,
+        Act::PluginCopyServerIcon,
+        Act::PluginCopyServerBanner,
         Act::PluginGreetMode(false),
         Act::PluginGreetSticker(0),
         Act::PluginStatusBypass,
@@ -1134,6 +1139,8 @@ impl Act {
             Act::PluginPinCategoryDown => 149,
             Act::PluginPinDeleteCategory => 150,
             Act::PluginApplyNewGuildSettings => 151,
+            Act::PluginCopyServerIcon => 282,
+            Act::PluginCopyServerBanner => 283,
             Act::PluginGreetMode(_) => 152,
             Act::PluginGreetSticker(_) => 153,
             Act::PluginStatusBypass => 154,
@@ -1347,6 +1354,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginPinCategoryDown
         | Act::PluginPinDeleteCategory
         | Act::PluginApplyNewGuildSettings
+        | Act::PluginCopyServerIcon
+        | Act::PluginCopyServerBanner
         | Act::PluginGreetMode(_)
         | Act::PluginGreetSticker(_)
         | Act::PluginStatusBypass
@@ -7028,6 +7037,8 @@ impl Root {
         let items = self.with_server_info_row(items, target);
         // Not in the pinned client: NewGuildSettings' row, before ServerInfo's (`plugin_hooks/new_guild_settings.rs`).
         let items = self.with_new_guild_settings_row(items, target);
+        // Not in the pinned client: FlattenCopyServerInfo's links (`plugin_hooks/flatten_copy_server_info.rs`).
+        let items = self.with_server_links(items, target);
         // Not in the pinned client: BiggerStreamPreview's row (`plugin_hooks/bigger_stream_preview.rs`).
         let items = self.with_stream_preview_row(items, target);
         // Not in the pinned client: PinDMs' "Pin DMs" row (`plugin_hooks/pin_dms.rs`).
@@ -7430,6 +7441,12 @@ impl Root {
             (Act::PluginApplyNewGuildSettings, Target::Guild(guild)) => {
                 self.apply_new_guild_settings(guild);
                 cx.notify();
+            }
+            // Not in the pinned client: FlattenCopyServerInfo (`plugin_hooks/flatten_copy_server_info.rs`).
+            (Act::PluginCopyServerIcon | Act::PluginCopyServerBanner, Target::Guild(guild)) => {
+                if let Some(link) = self.server_link(act, guild) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link));
+                }
             }
             (Act::PluginServerInfo, Target::Guild(guild)) => {
                 self.server_info_open(guild, cx);

@@ -186,6 +186,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "FixImagesQuality" => &[Media, Appearance],
         "FixSpotifyEmbeds" => &[Media, Customisation],
         "FixYoutubeEmbeds" => &[Media, Utility],
+        "FlattenCopyServerInfo" => &[Utility],
         "FollowVoiceUser" => &[Voice],
         "FontLoader" => &[Appearance, Customisation],
         "FrequentQuickSwitcher" => &[Shortcuts, Servers],

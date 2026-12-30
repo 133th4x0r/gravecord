@@ -5739,6 +5739,16 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "FlattenCopyServerInfo",
+        name: "FlattenCopyServerInfo",
+        description: "Moves the Copy Server Info submenu items back into the server context menu.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/flattenCopyServerInfo/index.ts",
+        authors: &["thororen"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "FollowVoiceUser",
         name: "FollowVoiceUser",
         description: "Follow a friend in voice chat.",
