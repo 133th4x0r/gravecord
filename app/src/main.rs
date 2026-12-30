@@ -880,6 +880,8 @@ fn run() -> Result<()> {
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
+            slow_turns::start();
+            let _start = gpui::turns::turn("start of the program", gpui::turns::Detail::None);
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // gpui's hide on typing is process-wide: it calls `SetCursor(NULL)` and every window of the process answers
@@ -988,6 +990,9 @@ fn run() -> Result<()> {
                     cx,
                 );
                 let bounds = window_bounds.get_bounds();
+                let step = |name| gpui::turns::step(name, gpui::turns::Detail::None);
+                let opening = step("main window opened");
+                let making = step("window made");
                 let window = cx
                     .open_window(
                         WindowOptions {
@@ -1016,22 +1021,30 @@ fn run() -> Result<()> {
                             ..Default::default()
                         },
                         move |window, cx| {
+                            drop(making);
                             #[cfg(windows)]
                             editor::install_ime_input(window);
                             notifications::observe_window(window);
                             start_trace::mark("window_created");
+                            let waiting = step("start cache waited for");
                             let cached = cache_task.and_then(|task| task.join().ok()).flatten();
+                            drop(waiting);
                             start_trace::mark("cache_joined");
+                            let building = step("main view built");
                             let shell = cx.new(|cx| {
                                 shell::Shell::new(handle, start, cached, session, window, cx)
                             });
+                            drop(building);
                             // Ensure core fonts are registered before GPUI's initial paint runs.
+                            let waiting = step("fonts waited for");
                             join_fonts(&main_fonts);
+                            drop(waiting);
                             start_trace::mark("fonts_added");
                             shell
                         },
                     )
                     .expect("the window must open");
+                drop(opening);
                 {
                     let main_window = window.window_id();
                     cx.on_window_closed(move |cx, closed| {
@@ -1098,7 +1111,6 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 let shell = window.entity(cx).expect("the shell exists");
-                slow_turns::start();
                 // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
                 #[cfg(windows)]
                 ui::render_health::start(window.into(), cx);
