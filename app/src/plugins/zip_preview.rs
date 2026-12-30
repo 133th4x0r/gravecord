@@ -147,7 +147,7 @@ pub(crate) fn dialog_name(path_and_query: &str) -> String {
     let path = path_and_query.split('?').next().unwrap_or_default();
     match path.rsplit('/').next().filter(|name| !name.is_empty()) {
         Some(name) => percent_decode(name),
-        None => "Unknown attachment".to_owned(),
+        None => dc_intl::tr("Unknown attachment").to_owned(),
     }
 }
 

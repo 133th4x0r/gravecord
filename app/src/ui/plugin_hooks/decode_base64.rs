@@ -49,7 +49,7 @@ impl Root {
         let matches = find_base64_strings(&message.content);
         if matches.is_empty() {
             self.put_app_toast(
-                "No Base64 encoded text found in this message.".to_owned(),
+                dc_intl::tr("No Base64 encoded text found in this message.").to_owned(),
                 false,
                 cx,
             );
@@ -70,7 +70,7 @@ impl Root {
         let matches = find_base64_strings(&message.content);
         if matches.is_empty() {
             self.put_app_toast(
-                "No Base64 encoded text found in this message.".to_owned(),
+                dc_intl::tr("No Base64 encoded text found in this message.").to_owned(),
                 false,
                 cx,
             );
@@ -83,7 +83,7 @@ impl Root {
             .join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(joined));
         self.put_app_toast(
-            format!("Copied {} decoded Base64 string(s).", matches.len()),
+            dc_intl::msg!("plugin.decode-base64.copied-decoded-base64-string-s", count = matches.len()),
             true,
             cx,
         );
@@ -149,7 +149,7 @@ impl Root {
                                             decoded.clone(),
                                         ));
                                         this.put_app_toast(
-                                            "Copied decoded Base64 text.".to_owned(),
+                                            dc_intl::tr("Copied decoded Base64 text.").to_owned(),
                                             true,
                                             cx,
                                         );
@@ -171,22 +171,22 @@ impl Root {
             .map(|m| m.decoded.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let subtitle = format!("{} decoded Base64 string(s)", matches.len());
+        let subtitle = dc_intl::msg!("plugin.decode-base64.decoded-base64-string-s", count = matches.len());
         Some(modal::render(
             modal::Spec {
                 id: "decode-base64-modal",
-                title: "Decoded Base64".into(),
+                title: dc_intl::tr("Decoded Base64").into(),
                 subtitle: Some(div().child(subtitle).into_any_element()),
                 body: Some(list.into_any_element()),
                 buttons: vec![
                     modal::button(
                         "decode-base64-copy-all",
-                        "Copy All",
+                        dc_intl::tr("Copy All"),
                         Tone::Secondary,
                         move |this, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(joined.clone()));
                             this.put_app_toast(
-                                "Copied all decoded Base64 strings.".to_owned(),
+                                dc_intl::tr("Copied all decoded Base64 strings.").to_owned(),
                                 true,
                                 cx,
                             );

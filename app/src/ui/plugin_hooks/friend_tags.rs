@@ -69,11 +69,11 @@ impl Root {
             .map(|group| {
                 let tagged = group.user_ids.contains(&user);
                 SubRow {
-                    label: format!(
-                        "{} {}",
-                        if tagged { "Remove from" } else { "Add to" },
-                        group.name
-                    ),
+                    label: if tagged {
+                        dc_intl::msg!("plugin.friend-tags.remove-from", name = group.name)
+                    } else {
+                        dc_intl::msg!("plugin.friend-tags.add-to", name = group.name)
+                    },
                     on: tagged,
                     ..SubRow::default()
                 }

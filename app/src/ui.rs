@@ -264,7 +264,7 @@ mod stickers;
 mod stream_previews;
 mod stream_report;
 mod stream_zoom;
-mod timestamps;
+pub(crate) mod timestamps;
 mod top_emoji;
 mod tray;
 mod typing_avatar;

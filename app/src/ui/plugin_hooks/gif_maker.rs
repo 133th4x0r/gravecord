@@ -116,9 +116,9 @@ fn shown_key(message: &Message, media: &Media) -> Option<String> {
 
 /// Makes the GIF with the app's own font; a newer request than `generation` stops it.
 fn make_gif(image: &gpui::Image, options: &Options, generation: u64) -> Result<Vec<u8>, String> {
-    let faces = crate::fonts::load_cached().ok_or("Font not loaded")?;
-    let face = crate::plugins::quoter::Face::parse(faces.first().ok_or("Font not loaded")?)
-        .ok_or("Font not loaded")?;
+    let faces = crate::fonts::load_cached().ok_or(dc_intl::tr("Font not loaded"))?;
+    let face = crate::plugins::quoter::Face::parse(faces.first().ok_or(dc_intl::tr("Font not loaded"))?)
+        .ok_or(dc_intl::tr("Font not loaded"))?;
     let stale = || LATEST.load(Ordering::Relaxed) != generation;
     maker::make(image.bytes(), &face, options, &stale)
 }
@@ -152,7 +152,7 @@ impl Root {
         if !items.is_empty() && !matches!(items.last(), Some(Item::Separator)) {
             items.push(Item::Separator);
         }
-        items.push(Item::Entry("Make GIF", "gif", Action::PluginMakeGif, false));
+        items.push(Item::Entry(dc_intl::tr("Make GIF"), "gif", Action::PluginMakeGif, false));
     }
 
     /// The rows of the Image Actions menu ("Make GIF", for a picture or video link) and of the GIF picker's ("Edit
@@ -176,9 +176,9 @@ impl Root {
                 if linked.is_none() {
                     return items;
                 }
-                "Make GIF"
+                dc_intl::tr("Make GIF")
             }
-            Target::PickerGif => "Edit GIF",
+            Target::PickerGif => dc_intl::tr("Edit GIF"),
             _ => return items,
         };
         crate::plugins::note(ID);
@@ -279,7 +279,7 @@ impl Root {
                 editor
             })
         };
-        let text = line(options.text.clone(), "Enter caption...", cx);
+        let text = line(options.text.clone(), dc_intl::tr("Enter caption..."), cx);
         let width_box = line(options.width.to_string(), "", cx);
         let height_box = line(options.height.to_string(), "", cx);
         let typing = vec![
@@ -515,8 +515,8 @@ impl Root {
             Some(target.file_name()?.to_string_lossy().into_owned())
         });
         match saved {
-            Some(saved) => self.show_success_toast(format!("Saved {saved} to Downloads"), cx),
-            None => self.put_app_toast(format!("Unable to download {FILE_NAME}"), false, cx),
+            Some(saved) => self.show_success_toast(dc_intl::msg!("plugin.gif-maker.saved-to-downloads", name = saved), cx),
+            None => self.put_app_toast(dc_intl::msg!("plugin.gif-maker.unable-to-download", name = FILE_NAME), false, cx),
         }
     }
 
@@ -711,11 +711,11 @@ impl Root {
                 .child(text)
         };
         if generating {
-            frame = frame.child(overlay("Generating GIF...".into(), "--text-strong"));
+            frame = frame.child(overlay(dc_intl::tr("Generating GIF...").into(), "--text-strong"));
         } else if let Some(error) = error {
             frame = frame.child(overlay(error, "--text-feedback-critical"));
         }
-        let mut controls = div().flex().flex_col().child(heading("Captions")).child(
+        let mut controls = div().flex().flex_col().child(heading(dc_intl::tr("Captions"))).child(
             div().flex().gap(px(8.)).mb(px(16.)).children(
                 Mode::ALL.map(|mode| Self::gif_maker_mode_button(mode, mode == options.mode, cx)),
             ),
@@ -754,7 +754,7 @@ impl Root {
                     .child(slider(
                         self,
                         "gifmaker-font-size",
-                        "Font size",
+                        dc_intl::tr("Font size"),
                         10,
                         100,
                         options.size.round() as u32,
@@ -770,12 +770,12 @@ impl Root {
                             .mb(px(8.))
                             .text_size(px(14.))
                             .text_color(color("--text-subtle"))
-                            .child("Click on the preview to position the bubble tip"),
+                            .child(dc_intl::tr("Click on the preview to position the bubble tip")),
                     )
                     .child(slider(
                         self,
                         "gifmaker-tip-base",
-                        "Tip Base",
+                        dc_intl::tr("Tip Base"),
                         0,
                         80,
                         (options.tip_base * 100.).round() as u32,
@@ -787,7 +787,7 @@ impl Root {
             Mode::None => {}
         }
         controls = controls
-            .child(div().mt(px(16.)).child(heading("Dimensions")))
+            .child(div().mt(px(16.)).child(heading(dc_intl::tr("Dimensions"))))
             .child(
                 div()
                     .flex()
@@ -795,13 +795,13 @@ impl Root {
                     .child(
                         div()
                             .flex_1()
-                            .child(label("Width"))
+                            .child(label(dc_intl::tr("Width")))
                             .child(input(&width, cx)),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .child(label("Height"))
+                            .child(label(dc_intl::tr("Height")))
                             .child(input(&height, cx)),
                     ),
             );
@@ -818,7 +818,7 @@ impl Root {
             .into_any_element();
         let spec = modal::Spec {
             id: "gifmaker-dialog",
-            title: SharedString::from("Make GIF"),
+            title: SharedString::from(dc_intl::tr("Make GIF")),
             subtitle: None,
             body: Some(body),
             buttons: vec![

@@ -1514,7 +1514,7 @@ impl Root {
                             .items_center()
                             .gap(px(4.))
                             .child(
-                                btn(format!("questify-order-up-{}", status.wire()), "Up", false)
+                                btn(format!("questify-order-up-{}", status.wire()), dc_intl::tr("Up"), false)
                                     .when(!disabled && idx > 0, |el| {
                                         el.on_click(cx.listener(move |_, _, _, cx| {
                                             let next = move_status_in_order(&order_up, status, -1);
@@ -1529,7 +1529,7 @@ impl Root {
                             .child(
                                 btn(
                                     format!("questify-order-down-{}", status.wire()),
-                                    "Down",
+                                    dc_intl::tr("Down"),
                                     false,
                                 )
                                 .when(

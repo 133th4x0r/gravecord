@@ -1505,7 +1505,7 @@ impl Root {
                         match &run {
                             MenuRun::Copy(text) => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                this.show_success_toast("Copied to clipboard!".to_owned(), cx);
+                                this.show_success_toast(dc_intl::tr("Copied to clipboard!").to_owned(), cx);
                             }
                             MenuRun::Delete => {
                                 if with_records(|records| records.remove(&record).is_some()) {

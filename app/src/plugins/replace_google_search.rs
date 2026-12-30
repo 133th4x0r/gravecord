@@ -51,7 +51,7 @@ pub(crate) fn resolve_menu_mode(options: &Options) -> SearchMenuMode {
         let target_name = if rep == "custom" { custom_name } else { rep };
         if let Some((name, url)) = engines.into_iter().find(|(name, _)| name == target_name) {
             return SearchMenuMode::Direct {
-                label: format!("Search with {name}"),
+                label: dc_intl::msg!("plugin.replace-google-search.search-with", name = name),
                 url_prefix: url,
             };
         }

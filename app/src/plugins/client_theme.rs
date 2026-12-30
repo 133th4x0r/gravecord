@@ -69,9 +69,9 @@ pub(crate) fn prefers_light_base(rgb: [u8; 3]) -> bool {
 pub(crate) fn contrast_warning(rgb: [u8; 3], theme_is_light: bool) -> Option<&'static str> {
     let lum = relative_luminance(rgb);
     if !theme_is_light && lum > 0.48 {
-        Some("Selected color is very bright and may reduce contrast against light text.")
+        Some(dc_intl::tr("Selected color is very bright and may reduce contrast against light text."))
     } else if theme_is_light && lum < 0.08 {
-        Some("Selected color is very dark and may reduce contrast against dark text.")
+        Some(dc_intl::tr("Selected color is very dark and may reduce contrast against dark text."))
     } else {
         None
     }

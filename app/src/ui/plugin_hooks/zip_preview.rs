@@ -205,7 +205,7 @@ impl Root {
             None | Some(State::Pending) => {
                 return muted("Loading ZIP preview...").into_any_element();
             }
-            Some(State::Rejected(message)) => return muted(message).into_any_element(),
+            Some(State::Rejected(message)) => return muted(dc_intl::tr(&message).to_owned()).into_any_element(),
             Some(State::Resolved(archive)) => archive,
         };
         if archive.entries.is_empty() {

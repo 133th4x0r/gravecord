@@ -230,7 +230,7 @@ fn styles(token: &str) -> (Option<DateStyle>, Option<TimeStyle>) {
 }
 
 /// One long-format token in the current locale.
-pub(super) fn long(token: &str, local: &DateTime<Local>) -> String {
+pub(crate) fn long(token: &str, local: &DateTime<Local>) -> String {
     let (date, time) = styles(token);
     #[cfg(windows)]
     if let Some(text) = native::format(native_locale().as_deref(), date, time, local) {

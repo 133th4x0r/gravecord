@@ -372,33 +372,12 @@ hidden crates/dc-state/confusables.rs *
 hidden crates/dc-state/display_name_styles.rs fn face
 
 # Gravecord's own texts.
-own net/file_upload.rs fn run_upload_batch
 own net/song_spotlight.rs *
-own plugins/custom_status_timeouts.rs unit_label#1
-own plugins/custom_status_timeouts.rs unit_label#2
-own plugins/custom_timestamps.rs fn relative_phrase
-own plugins/experiments.rs fn short_label
-own plugins/friendship_ranks.rs const RANKS
-own plugins/more_stickers.rs fn build_custom_pack
-own plugins/more_user_tags.rs fn default_display
-own plugins/review_db.rs fn parse_sender
-own plugins/rich_presence.rs *
-own plugins/tone_indicators.rs const DEFAULT_INDICATORS
-own plugins/voice_channel_log.rs fn describe
-own plugins/message_latency.rs fn format_delta
 own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
 own ui/plugin_hooks/last_online.rs fn text
 own ui/server_members.rs let plural
 own ui/login.rs .notice#1
-own ui/plugin_hooks/better_invites.rs fn expiry_label
-own ui/plugin_hooks/better_mutual_servers.rs *
-own ui/plugin_hooks/command_palette.rs *
-own ui/plugin_hooks/custom_rpc.rs *
-own ui/plugin_hooks/custom_timestamps.rs const FIELDS
-own ui/plugin_hooks/decor.rs fn decor_dialog
-own ui/plugin_hooks/expression_manager.rs *
-own ui/plugin_hooks/gif_provider_switcher.rs *
 own ui/plugin_hooks/last_online.rs Self.label
 own ui/plugin_hooks/login_with_qr.rs const IMAGE_FILTERS
 own ui/plugin_hooks/more_commands.rs *
@@ -409,7 +388,6 @@ own ui/plugin_hooks/scheduled_messages.rs *
 own ui/plugin_hooks/show_badges_in_chat.rs const DISCORD_BADGES
 own ui/plugin_hooks/silent_typing.rs const MENU_CHECKS
 own ui/plugin_hooks/sticker_blocker.rs *
-own ui/plugin_hooks/download_all.rs fn plural
 own ui/server_audit.rs fn calendar
 own ui/settings/render.rs const NOISE_DESCRIPTION
 own ui/shop/game_servers.rs let price_line
@@ -535,3 +513,52 @@ hidden ui/checkpoint_data.rs TraitOption.name_tr
 # Values of plugin settings as they are saved; their labels are drawn from the registry.
 hidden plugins/keyword_notify.rs fn as_str
 hidden ui/plugin_hooks/moyai.rs Config.quality
+
+# What a plugin computes with, keeps, sends or names; formats and codes, not words.
+hidden plugins/timezones.rs KnownZone.id
+hidden plugins/timezones.rs KnownZone.abbr
+hidden plugins/shiki_codeblocks.rs LanguageBadge.display_name
+hidden plugins/shiki_codeblocks.rs LanguageBadge.short_code
+hidden plugins/custom_timestamps.rs let tokens
+hidden plugins/custom_timestamps.rs let matched
+hidden plugins/more_user_tags.rs fn name
+hidden plugins/voice_message_transcriber.rs const MODELS
+hidden plugins/voice_message_transcriber.rs const LANGUAGES
+# The activity other people see is written in English, as the plugins' own.
+hidden plugins/rich_presence.rs *
+hidden plugins/music_rich_presence.rs *
+# The jokes of the loading screen, which people keep as they are.
+hidden plugins/loading_quotes.rs *
+# English words the plugin rewrites in English messages.
+hidden plugins/polish_wording.rs *
+# Looked up where they are drawn.
+drawn plugins/friendship_ranks.rs RankTier.title
+drawn plugins/friendship_ranks.rs RankTier.description
+drawn plugins/more_user_tags.rs fn default_display
+drawn plugins/native.rs const BUILT_IN
+drawn plugins/tags.rs fn label
+drawn plugins/tone_indicators.rs const DEFAULT_INDICATORS
+drawn plugins/voice_message_transcriber.rs const NO_ENGINE
+drawn plugins/zip_preview.rs const CANCELLED
+drawn plugins/zip_preview.rs const TOO_LARGE
+drawn plugins/zip_preview.rs const NOT_FETCHED
+drawn plugins/zip_preview.rs const INVALID
+drawn plugins/client_theme.rs const PRESETS
+drawn ui/plugin_hooks.rs const CANCEL_FRIEND_REQUEST
+drawn plugins/better_image_editor.rs let label
+hidden plugins/experiments.rs Definition.buckets
+hidden plugins/custom_timestamps.rs *
+hidden ui/plugin_hooks/better_image_editor.rs fn purpose_kind
+# Names and groups of experiments and of sticker characters, as their sources give them.
+hidden plugins/experiments_table.rs *
+hidden plugins/sekai_stickers_data.rs *
+hidden *.keywords
+hidden plugins/timezones.rs fn resolve_zone
+drawn ui/plugin_hooks/custom_idle.rs const BACK_ONLINE
+drawn ui/plugin_hooks/custom_rpc.rs const FIELDS
+drawn ui/plugin_hooks/custom_rpc.rs const TYPES
+drawn ui/plugin_hooks/custom_rpc.rs const MODES
+drawn ui/plugin_hooks/custom_timestamps.rs const FIELDS
+drawn ui/plugin_hooks/download_all.rs const DOWNLOAD_ALL
+drawn ui/plugin_hooks/friend_tags.rs const HEADER_LABEL
+hidden crates/dc-overlay/layout.rs const VIDEO

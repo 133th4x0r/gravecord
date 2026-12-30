@@ -750,7 +750,7 @@ impl Root {
                     self.run_unconfirmed(Action::Delete, message, cx);
                 }
             }
-            ClickAction::CopyLink => self.copy_with_toast(link(), "Link copied!", cx),
+            ClickAction::CopyLink => self.copy_with_toast(link(), dc_intl::tr("Link copied!"), cx),
             ClickAction::CopyId => {
                 self.copy_with_toast(message.to_string(), "Message ID copied!", cx)
             }

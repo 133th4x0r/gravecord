@@ -5693,7 +5693,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             Err(format!("Fetch failed: {status} {reason}"))
                         }
                         (Ok(dc_http::LimitedGet::Status(..)), false) => {
-                            Err("Could not fetch ZIP.".to_owned())
+                            Err(dc_intl::tr("Could not fetch ZIP.").to_owned())
                         }
                         (Err(error), _) => Err(error.to_string()),
                     };
@@ -6925,7 +6925,7 @@ async fn clip_upload(
     let reading = path.to_owned();
     let bytes = match tokio::task::spawn_blocking(move || std::fs::read(reading)).await {
         Ok(Ok(bytes)) => bytes,
-        _ => return failed(Some("Couldn't read the selected file.")),
+        _ => return failed(Some(dc_intl::tr("Couldn't read the selected file."))),
     };
     let size = bytes.len() as u64;
     let granted = match client
@@ -7064,7 +7064,7 @@ async fn clone_sticker(
         Err(dc_http::Error::Status { body, .. }) => failed(
             body["message"]
                 .as_str()
-                .unwrap_or("Something went wrong (check console!)")
+                .unwrap_or(dc_intl::tr("Something went wrong (check console!)"))
                 .to_owned(),
         ),
         Err(error) => failed(error.to_string()),

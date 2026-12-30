@@ -58,7 +58,7 @@ pub(crate) fn remaining_display(
         return None;
     }
     let countdown = format_countdown(secs);
-    let tooltip = format!("This user will be able to communicate again in {countdown}.");
+    let tooltip = dc_intl::msg!("plugin.show-timeout-duration.this-user-will-be-able-to", countdown = countdown);
     Some((countdown, tooltip))
 }
 

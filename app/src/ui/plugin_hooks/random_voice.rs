@@ -218,7 +218,7 @@ impl Root {
         Some(
             self.with_tip(
                 "random-voice-btn",
-                Tip::text("Join Random Voice Channel", Side::Top),
+                Tip::text(dc_intl::tr("Join Random Voice Channel"), Side::Top),
                 btn,
                 cx,
             )

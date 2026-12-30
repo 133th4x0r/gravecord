@@ -181,7 +181,7 @@ impl Root {
             e.set_keeps_text(true);
             e.set_single_line(true);
             e.set_text(&existing_url);
-            e.set_placeholder("Local file path or HTTPS image URL...".to_owned());
+            e.set_placeholder(dc_intl::tr("Local file path or HTTPS image URL...").to_owned());
             e
         });
         let sub = cx.subscribe(&url_ed, |this, _, event: &EditorEvent, cx| {
@@ -224,7 +224,7 @@ impl Root {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Select Folder Icon".into()),
+                prompt: Some(dc_intl::tr("Select Folder Icon").into()),
             },
             IMAGE_FILTERS,
             cx,
@@ -261,8 +261,8 @@ impl Root {
             let folder_id = dlg.folder_id;
             let card = plugin_modal::shell("custom-folder-icon-modal", 420.)
                 .child(plugin_modal::header(
-                    "Set a New Icon.",
-                    Some("Pick a local PNG/GIF/WebP or enter an image URL.".to_owned()),
+                    dc_intl::tr("Set a New Icon."),
+                    Some(dc_intl::tr("Pick a local PNG/GIF/WebP or enter an image URL.").to_owned()),
                     cx.listener(|_, _, _, cx| {
                         close_modal();
                         cx.notify();
@@ -307,7 +307,7 @@ impl Root {
                                     div()
                                         .text_size(px(13.))
                                         .text_color(color("--text-default"))
-                                        .child(format!("Icon Size: {size_pct}%")),
+                                        .child(dc_intl::msg!("plugin.custom-folder-icons.icon-size", percent = size_pct)),
                                 )
                                 .child(
                                     div()

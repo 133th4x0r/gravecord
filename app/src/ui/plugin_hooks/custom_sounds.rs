@@ -88,7 +88,7 @@ impl Root {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Select Custom Sound".into()),
+                prompt: Some(dc_intl::tr("Select Custom Sound").into()),
             },
             AUDIO_FILTERS,
             cx,
@@ -125,7 +125,7 @@ impl Root {
                 let mut e = Editor::new(editor_style(), cx);
                 e.set_keeps_text(true);
                 e.set_single_line(true);
-                e.set_placeholder("Filter UI sounds by name...".to_owned());
+                e.set_placeholder(dc_intl::tr("Filter UI sounds by name...").to_owned());
                 e
             });
             let sub = cx.subscribe(&ed, |_, _, event: &EditorEvent, cx| {
@@ -176,7 +176,7 @@ impl Root {
                             .child(search_ed),
                     )
                     .child(
-                        super::action_chip("custom-sounds-reset-all", "Reset All", false, false)
+                        super::action_chip("custom-sounds-reset-all", dc_intl::tr("Reset All"), false, false)
                             .on_click(cx.listener(|_, _, _, cx| {
                                 ensure_data(|data| {
                                     data.overrides.clear();
@@ -210,7 +210,7 @@ impl Root {
                             std::path::Path::new(&ov.file_path)
                                 .file_name()
                                 .and_then(|n| n.to_str())
-                                .unwrap_or("Custom file")
+                                .unwrap_or(dc_intl::tr("Custom file"))
                                 .to_owned()
                         };
                         div()

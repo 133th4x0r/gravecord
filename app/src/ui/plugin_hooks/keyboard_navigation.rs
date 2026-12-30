@@ -603,7 +603,7 @@ impl Root {
                     .p(px(12.))
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
-                    .child("No matching commands."),
+                    .child(dc_intl::tr("No matching commands.")),
             );
         } else {
             for (idx, item) in visible {
@@ -738,7 +738,7 @@ impl Root {
                                 )),
                             )
                             .child(
-                                action_chip("kn-reset-key", "Reset Default", false, false)
+                                action_chip("kn-reset-key", dc_intl::tr("Reset Default"), false, false)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         reset_hotkey();
                                         HOLDER.with(|h| h.borrow_mut().recording = false);

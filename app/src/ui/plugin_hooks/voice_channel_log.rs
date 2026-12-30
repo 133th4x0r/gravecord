@@ -294,7 +294,7 @@ impl Root {
         Some(
             self.with_tip(
                 "voice-channel-log-tip",
-                Tip::text("Voice Channel Logs", Side::Bottom),
+                Tip::text(dc_intl::tr("Voice Channel Logs"), Side::Bottom),
                 button,
                 cx,
             )

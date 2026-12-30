@@ -210,7 +210,7 @@ pub(crate) fn preview_snippet(
     }
     if embed_count > 0 {
         return if embed_count == 1 {
-            "1 embed".to_owned()
+            dc_intl::tr("1 embed").to_owned()
         } else {
             format!("{embed_count} embeds")
         };

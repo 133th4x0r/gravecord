@@ -483,7 +483,7 @@ impl Root {
                 .artists
                 .first()
                 .map(|(_, name)| name.as_str())
-                .unwrap_or("Unknown Artist");
+                .unwrap_or(dc_intl::tr("Unknown Artist"));
             if spotify_lyrics {
                 self.ensure_lyrics_for(&format!("sp:{}", track.id), primary_artist, &track.name);
             }

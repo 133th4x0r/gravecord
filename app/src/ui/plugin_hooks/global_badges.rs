@@ -981,7 +981,7 @@ impl Root {
         } else {
             name
         }));
-        self.show_success_toast("Copied to clipboard!".to_owned(), cx);
+        self.show_success_toast(dc_intl::tr("Copied to clipboard!").to_owned(), cx);
     }
 
     /// The plugin card's "Join GlobalBadges Server".

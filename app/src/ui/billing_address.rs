@@ -680,7 +680,7 @@ impl Root {
             match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
                 Ok(bytes) => {
                     let Some(folder) = crate::storage::home_dir().map(|h| h.join("Downloads")) else {
-                        receipt.error = Some("Could not locate Downloads folder.".to_owned());
+                        receipt.error = Some(dc_intl::tr("Could not locate Downloads folder.").to_owned());
                         cx.notify();
                         return;
                     };
@@ -693,7 +693,7 @@ impl Root {
                         return;
                     }
                     self.billing_address_modal = None;
-                    self.show_success_toast(format!("Saved {filename} to Downloads"), cx);
+                    self.show_success_toast(dc_intl::msg!("plugin.gif-maker.saved-to-downloads", name = filename), cx);
                     cx.notify();
                     return;
                 }

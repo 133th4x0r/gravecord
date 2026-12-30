@@ -119,7 +119,7 @@ pub(in crate::ui) fn platform_url(kind: &str, id: &str, name: &str) -> Option<St
 fn standing_look(standing: Option<Standing>) -> (&'static str, &'static str, &'static str) {
     let (tint, glyph) = match standing {
         None | Some(Standing::AllGood) => {
-            return ("All good!", "--status-positive", "plugin_shield");
+            return (dc_intl::tr("All good!"), "--status-positive", "plugin_shield");
         }
         Some(Standing::Limited) => ("--status-warning", "warning_triangle"),
         Some(Standing::VeryLimited) => ("--orange-345", "warning_triangle"),

@@ -218,7 +218,7 @@ impl Root {
                         Tone::Secondary,
                         move |this, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            this.put_app_toast("Copied to clipboard!".to_owned(), true, cx);
+                            this.put_app_toast(dc_intl::tr("Copied to clipboard!").to_owned(), true, cx);
                         },
                     ),
                     button(

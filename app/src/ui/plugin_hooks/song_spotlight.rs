@@ -1264,7 +1264,7 @@ impl Root {
                                     d.child(
                                         action_chip(
                                             SharedString::from(format!("ss-up-{i}")),
-                                            "Up",
+                                            dc_intl::tr("Up"),
                                             false,
                                             pending,
                                         )
@@ -1285,7 +1285,7 @@ impl Root {
                                     d.child(
                                         action_chip(
                                             SharedString::from(format!("ss-dn-{i}")),
-                                            "Down",
+                                            dc_intl::tr("Down"),
                                             false,
                                             pending,
                                         )
@@ -1358,7 +1358,7 @@ impl Root {
                                     let txt =
                                         serde_json::to_string(&local_data).unwrap_or_default();
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt));
-                                    this.put_app_toast("Copied to clipboard!".to_owned(), true, cx);
+                                    this.put_app_toast(dc_intl::tr("Copied to clipboard!").to_owned(), true, cx);
                                 })),
                         )
                         .child(

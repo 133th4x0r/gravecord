@@ -31,10 +31,10 @@ pub type ShapePreview = (ShapeKind, bool, (f32, f32), (f32, f32), Color, f32);
 impl ShapeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rectangle => "Rectangle",
-            Self::Ellipse => "Ellipse",
+            Self::Rectangle => dc_intl::tr("Rectangle"),
+            Self::Ellipse => dc_intl::tr("Ellipse"),
             Self::Line => dc_intl::tr("Line"),
-            Self::Arrow => "Arrow",
+            Self::Arrow => dc_intl::tr("Arrow"),
         }
     }
 }

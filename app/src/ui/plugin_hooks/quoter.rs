@@ -367,8 +367,8 @@ impl Root {
             Some(target.file_name()?.to_string_lossy().into_owned())
         });
         match saved {
-            Some(saved) => self.show_success_toast(format!("Saved {saved} to Downloads"), cx),
-            None => self.put_app_toast(format!("Unable to download {name}"), false, cx),
+            Some(saved) => self.show_success_toast(dc_intl::msg!("plugin.gif-maker.saved-to-downloads", name = saved), cx),
+            None => self.put_app_toast(dc_intl::msg!("plugin.gif-maker.unable-to-download", name = name), false, cx),
         }
     }
 

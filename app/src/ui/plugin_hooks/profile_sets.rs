@@ -245,7 +245,7 @@ impl Root {
                                 .child(
                                     super::action_chip(
                                         SharedString::from(format!("ps-load-{idx}")),
-                                        "Load",
+                                        dc_intl::tr("Load"),
                                         true,
                                         false,
                                     )

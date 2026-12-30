@@ -523,7 +523,7 @@ impl Root {
                 .spawn(async move {
                     let audio = api::to_model_rate(clip.samples());
                     let done = match api::engine() {
-                        None => Err(api::NO_ENGINE.to_owned()),
+                        None => Err(dc_intl::tr(api::NO_ENGINE).to_owned()),
                         Some(engine) => {
                             let _ = sender.send(Step::Started);
                             engine.transcribe(&audio, &options, &mut |partial| {

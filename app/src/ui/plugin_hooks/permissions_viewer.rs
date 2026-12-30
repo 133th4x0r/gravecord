@@ -788,7 +788,7 @@ impl Root {
         };
         let mut rows = Vec::new();
         if self.my_permission(guild, None, dc_state::permissions::MANAGE_ROLES) {
-            rows.push(Row::new(Act::PluginEditRole, "Edit Role").icon("menu_edit_message"));
+            rows.push(Row::new(Act::PluginEditRole, dc_intl::tr("Edit Role")).icon("menu_edit_message"));
         }
         if known
             .role_info
@@ -796,7 +796,7 @@ impl Root {
             .is_some_and(|info| info.color != 0)
         {
             rows.push(
-                Row::new(Act::PluginCopyRoleColor, "Copy Role Color").icon("settings_appearance"),
+                Row::new(Act::PluginCopyRoleColor, dc_intl::tr("Copy Role Color")).icon("settings_appearance"),
             );
         }
         rows.push(Row::new(Act::CopyId, dc_intl::tr("Copy Role ID")).icon("menu_id"));
@@ -805,10 +805,10 @@ impl Root {
             .get(&role)
             .is_some_and(|icon| icon.icon.is_some())
         {
-            rows.push(Row::new(Act::PluginViewRoleIcon, "View Role Icon").icon("settings_image"));
+            rows.push(Row::new(Act::PluginViewRoleIcon, dc_intl::tr("View Role Icon")).icon("settings_image"));
         }
         rows.push(
-            Row::new(Act::PluginViewRoleMembers, "View Role Members")
+            Row::new(Act::PluginViewRoleMembers, dc_intl::tr("View Role Members"))
                 .trailing("plugin_role_members"),
         );
         rows.into_iter().map(Entry::Row).collect()

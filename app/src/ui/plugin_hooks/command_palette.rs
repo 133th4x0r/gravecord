@@ -110,7 +110,7 @@ impl Root {
             editor.set_keeps_text(true);
             editor.set_single_line(true);
             editor
-                .set_placeholder("Type a command, plugin, settings page, or channel...".to_owned());
+                .set_placeholder(dc_intl::tr("Type a command, plugin, settings page, or channel...").to_owned());
             editor
         });
         let handle = search.read(cx).focus_handle(cx);
@@ -152,7 +152,7 @@ impl Root {
             },
             ActionItem {
                 id: "nav.friends".into(),
-                label: "Go to Friends".into(),
+                label: dc_intl::tr("Go to Friends").into(),
                 category: dc_intl::t("yGE+jg"),
                 keywords: "home direct messages dms".into(),
                 badge: None,
@@ -160,7 +160,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.plugins".into(),
-                label: "Open Plugins Settings".into(),
+                label: dc_intl::tr("Open Plugins Settings").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "mods plugins configuration".into(),
                 badge: None,
@@ -168,7 +168,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.account".into(),
-                label: "Open My Account".into(),
+                label: dc_intl::tr("Open My Account").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "profile security email".into(),
                 badge: None,
@@ -176,7 +176,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.appearance".into(),
-                label: "Open Appearance Settings".into(),
+                label: dc_intl::tr("Open Appearance Settings").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "theme dark light compact".into(),
                 badge: None,
@@ -184,7 +184,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.voice".into(),
-                label: "Open Voice & Video Settings".into(),
+                label: dc_intl::tr("Open Voice & Video Settings").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "mic audio output camera".into(),
                 badge: None,
@@ -192,7 +192,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.accessibility".into(),
-                label: "Open Accessibility Settings".into(),
+                label: dc_intl::tr("Open Accessibility Settings").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "motion contrast font".into(),
                 badge: None,
@@ -200,7 +200,7 @@ impl Root {
             },
             ActionItem {
                 id: "settings.backup".into(),
-                label: "Open Backup & Restore".into(),
+                label: dc_intl::tr("Open Backup & Restore").into(),
                 category: dc_intl::tr("Settings"),
                 keywords: "export import json settings".into(),
                 badge: None,
@@ -208,7 +208,7 @@ impl Root {
             },
             ActionItem {
                 id: "status.online".into(),
-                label: "Set Status: Online".into(),
+                label: dc_intl::tr("Set Status: Online").into(),
                 category: dc_intl::t("oypxxw"),
                 keywords: "presence green available".into(),
                 badge: None,
@@ -216,7 +216,7 @@ impl Root {
             },
             ActionItem {
                 id: "status.idle".into(),
-                label: "Set Status: Idle".into(),
+                label: dc_intl::tr("Set Status: Idle").into(),
                 category: dc_intl::t("oypxxw"),
                 keywords: "presence away yellow".into(),
                 badge: None,
@@ -224,7 +224,7 @@ impl Root {
             },
             ActionItem {
                 id: "status.dnd".into(),
-                label: "Set Status: Do Not Disturb".into(),
+                label: dc_intl::tr("Set Status: Do Not Disturb").into(),
                 category: dc_intl::t("oypxxw"),
                 keywords: "presence dnd red mute notifications".into(),
                 badge: None,
@@ -232,7 +232,7 @@ impl Root {
             },
             ActionItem {
                 id: "status.invisible".into(),
-                label: "Set Status: Invisible".into(),
+                label: dc_intl::tr("Set Status: Invisible").into(),
                 category: dc_intl::t("oypxxw"),
                 keywords: "presence offline hidden".into(),
                 badge: None,
@@ -241,9 +241,9 @@ impl Root {
             ActionItem {
                 id: "audio.mute".into(),
                 label: if self.engine_mute() {
-                    "Unmute Microphone".into()
+                    dc_intl::tr("Unmute Microphone").into()
                 } else {
-                    "Mute Microphone".into()
+                    dc_intl::tr("Mute Microphone").into()
                 },
                 category: dc_intl::t("0kBmow"),
                 keywords: "mic voice toggle".into(),
@@ -253,9 +253,9 @@ impl Root {
             ActionItem {
                 id: "audio.deafen".into(),
                 label: if self.self_deaf {
-                    "Undeafen Audio".into()
+                    dc_intl::tr("Undeafen Audio").into()
                 } else {
-                    "Deafen Audio".into()
+                    dc_intl::tr("Deafen Audio").into()
                 },
                 category: dc_intl::t("0kBmow"),
                 keywords: "headphones voice toggle".into(),
@@ -264,16 +264,16 @@ impl Root {
             },
             ActionItem {
                 id: "util.copy_user".into(),
-                label: "Copy Own User ID".into(),
-                category: "Utility",
+                label: dc_intl::tr("Copy Own User ID").into(),
+                category: dc_intl::tr("Utility"),
                 keywords: "clipboard id me".into(),
                 badge: None,
                 kind: ActionKind::CopyUserId,
             },
             ActionItem {
                 id: "util.copy_channel".into(),
-                label: "Copy Current Channel ID".into(),
-                category: "Utility",
+                label: dc_intl::tr("Copy Current Channel ID").into(),
+                category: dc_intl::tr("Utility"),
                 keywords: "clipboard channel id".into(),
                 badge: None,
                 kind: ActionKind::CopyChannelId,
@@ -283,8 +283,8 @@ impl Root {
         if super::draft_navigator::on() {
             items.push(ActionItem {
                 id: "plugin.draft_navigator".into(),
-                label: "Open Draft Navigator".into(),
-                category: "Plugins",
+                label: dc_intl::tr("Open Draft Navigator").into(),
+                category: dc_intl::tr("Plugins"),
                 keywords: "drafts unsent search".into(),
                 badge: None,
                 kind: ActionKind::OpenDraftNavigator,
@@ -293,8 +293,8 @@ impl Root {
         if super::scheduled_messages::on() {
             items.push(ActionItem {
                 id: "plugin.scheduled_messages".into(),
-                label: "View Scheduled Messages".into(),
-                category: "Plugins",
+                label: dc_intl::tr("View Scheduled Messages").into(),
+                category: dc_intl::tr("Plugins"),
                 keywords: "schedule timer queued messages".into(),
                 badge: None,
                 kind: ActionKind::OpenScheduledMessages,
@@ -304,7 +304,7 @@ impl Root {
         for dm in self.stores.private_channels.iter().take(12) {
             items.push(ActionItem {
                 id: format!("dm.{}", dm.id),
-                label: format!("Go to DM: {}", self.private_channel_name(dm)),
+                label: dc_intl::msg!("plugin.command-palette.go-to-dm", name = self.private_channel_name(dm)),
                 category: dc_intl::tr("Direct Messages"),
                 keywords: "channel message jump".into(),
                 badge: None,
@@ -322,9 +322,9 @@ impl Root {
                         if enabled { dc_intl::tr("Disable") } else { dc_intl::tr("Enable") },
                         def.name
                     ),
-                    category: "Plugins",
+                    category: dc_intl::tr("Plugins"),
                     keywords: format!("{} {}", def.id, def.description),
-                    badge: Some(if enabled { "ON" } else { "OFF" }.into()),
+                    badge: Some(if enabled { dc_intl::tr("ON") } else { dc_intl::tr("OFF") }.into()),
                     kind: ActionKind::TogglePlugin(def.id),
                 });
             }
@@ -568,7 +568,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .text_color(color("--text-muted"))
                                     .child(if pinned {
-                                        format!("{} • Pinned", item.category)
+                                        dc_intl::msg!("plugin.command-palette.pinned", category = item.category)
                                     } else {
                                         item.category.to_owned()
                                     }),
@@ -629,7 +629,7 @@ impl Root {
                 div()
                     .text_size(px(11.))
                     .text_color(color("--text-muted"))
-                    .child("Up/Down: navigate • Enter: run • Tab: pin • Esc: close"),
+                    .child(dc_intl::tr("Up/Down: navigate • Enter: run • Tab: pin • Esc: close")),
             )
             .child(if rows.is_empty() {
                 div()
@@ -638,7 +638,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .text_color(color("--text-muted"))
-                    .child("No matching commands.")
+                    .child(dc_intl::tr("No matching commands."))
                     .into_any_element()
             } else {
                 div()
@@ -654,7 +654,7 @@ impl Root {
         Some(modal::render_large(
             Spec {
                 id: "command-palette-modal",
-                title: "Command Palette".into(),
+                title: dc_intl::tr("Command Palette").into(),
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![modal::button(
@@ -678,7 +678,7 @@ impl Root {
     pub(in crate::ui) fn command_palette_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let recording = HOLDER.with(|h| h.borrow().recording);
         let label = if recording {
-            "Press key combo...".to_owned()
+            dc_intl::tr("Press key combo...").to_owned()
         } else {
             format_combo(&hotkey())
         };
@@ -698,13 +698,13 @@ impl Root {
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Open palette hotkey"),
+                            .child(dc_intl::tr("Open palette hotkey")),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(color("--text-muted"))
-                            .child(format!("Current binding: {}", format_combo(&hotkey()))),
+                            .child(dc_intl::msg!("plugin.command-palette.current-binding", keys = format_combo(&hotkey()))),
                     ),
             )
             .child(
@@ -721,7 +721,7 @@ impl Root {
                         ),
                     )
                     .child(
-                        action_chip("cmdpal-open-now", "Open Palette", true, false).on_click(
+                        action_chip("cmdpal-open-now", dc_intl::tr("Open Palette"), true, false).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }),

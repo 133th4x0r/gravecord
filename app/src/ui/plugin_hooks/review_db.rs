@@ -952,7 +952,7 @@ impl Root {
             .child(plugin_modal::footer(vec![
                 plugin_modal::secondary_button(
                     "rdb-prev",
-                    "Prev",
+                    dc_intl::tr("Prev"),
                     cx.listener(move |this, _, _, cx| {
                         if page_num > 1 {
                             let next = page_num - 1;

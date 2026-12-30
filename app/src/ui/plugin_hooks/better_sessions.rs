@@ -116,11 +116,11 @@ fn hashes_of(list: &[Value]) -> Vec<String> {
 /// The notification's text of a new session.
 fn new_session_text(session: &Value) -> String {
     let info = |key: &str| session["client_info"][key].as_str().unwrap_or_default();
-    format!(
-        "New session:\n{} \u{b7} {} \u{b7} {}",
-        info("os"),
-        info("platform"),
-        info("location")
+    dc_intl::msg!(
+        "plugin.better-sessions.new",
+        os = info("os"),
+        platform = info("platform"),
+        location = info("location")
     )
 }
 
@@ -465,7 +465,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("New device name"),
+                    .child(dc_intl::tr("New device name")),
             )
             .child(
                 div()
@@ -495,7 +495,7 @@ impl Root {
                             cx.notify();
                         });
                     }))
-                    .child("Reset Name"),
+                    .child(dc_intl::tr("Reset Name")),
             )
             .into_any_element();
         let close = |_: &mut Root, _: &mut gpui::Window, cx: &mut Context<Root>| {
