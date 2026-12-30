@@ -284,6 +284,15 @@ fn newer_build_messages_fall_back_to_english_in_other_locales() {
 }
 
 #[test]
+fn a_key_without_a_translation_does_not_count_for_english() {
+    let some = Catalog::parse("tr", &[r#"{"laViwx":["Pano"]}"#]).unwrap();
+    let some: &'static Catalog = Box::leak(Box::new(some));
+    assert!(keys_of("Board").count() > 2);
+    assert_eq!(resolve("Board", Some(some)), Resolved::One("Pano"));
+    assert_eq!(resolve("Friends", Some(some)), Resolved::One("Friends"));
+}
+
+#[test]
 fn ambiguous_literals_resolve_by_their_translations() {
     assert_eq!(resolve("No such literal anywhere", None), Resolved::Unknown);
     assert_eq!(resolve("Friends", None), Resolved::One("Friends"));

@@ -844,13 +844,13 @@ fn resolve<'a>(text: &'a str, catalog: Option<&'static Catalog>) -> Resolved<'a>
     if keys.peek().is_none() {
         return Resolved::Unknown;
     }
-    let translation = |key: &str| -> &'a str {
-        catalog
-            .and_then(|catalog| catalog.get(key))
-            .and_then(|message| message.text.as_deref())
-            .unwrap_or(text)
-    };
-    let translations: Vec<&'a str> = keys.map(translation).collect();
+    // A key the locale has not translated says nothing about the text, so it does not count for English.
+    let translations: Vec<&'a str> = keys
+        .filter_map(|key| catalog?.get(key)?.text.as_deref())
+        .collect();
+    if translations.is_empty() {
+        return Resolved::One(text);
+    }
     if translations.iter().all(|found| *found == translations[0]) {
         return Resolved::One(translations[0]);
     }
