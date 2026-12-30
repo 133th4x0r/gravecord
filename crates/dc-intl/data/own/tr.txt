@@ -159,7 +159,6 @@ settings.webhook-scope = Bir sunucuda webhook oluştur
 settings.no-scopes = İzin istenmedi
 settings.playstation-failed = PlayStation Network hesabını bağlayamadık. Lütfen tekrar dene veya sorun devam ederse destek ekibiyle iletişime geç.
 
-files.images = Görseller
 files.image-files = Görsel dosyaları
 files.png = PNG Görseli
 files.audio = Ses dosyaları

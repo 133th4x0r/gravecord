@@ -168,7 +168,6 @@ settings.no-scopes = No permissions requested
 settings.playstation-failed = We were unable to link your PlayStation Network account. Please try again or contact support if the issue persists.
 
 # The kinds of files a file dialog offers.
-files.images = Images
 files.image-files = Image files
 files.png = PNG Image
 files.audio = Audio files

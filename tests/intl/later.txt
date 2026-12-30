@@ -137,7 +137,6 @@ ui/chat_notices.rs
 ui/checkpoint.rs
 ui/checkpoint_data.rs
 ui/clips/actions.rs
-ui/clips/model.rs
 ui/clips/player.rs
 ui/command_permissions.rs
 ui/components.rs

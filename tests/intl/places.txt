@@ -391,7 +391,6 @@ own ui/checkpoint_data.rs *
 own ui/plugin_hooks/last_online.rs fn text
 own ui/server_members.rs let plural
 own ui/settings/themes/custom.rs let caption
-own ui/clips/model.rs fn title
 own ui/login.rs .notice#1
 own ui/plugin_hooks/better_invites.rs fn expiry_label
 own ui/plugin_hooks/better_mutual_servers.rs *
