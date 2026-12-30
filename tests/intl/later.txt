@@ -396,10 +396,6 @@ ui/server_shop.rs
 ui/server_tag.rs
 ui/server_welcome.rs
 ui/settings/phone_countries.rs
-ui/settings/theme_state.rs
-ui/settings/themes.rs
-ui/settings/themes/custom.rs
-ui/settings/themes/store.rs
 ui/shop.rs
 ui/shop/browse.rs
 ui/shop/checkout_review.rs
@@ -411,11 +407,6 @@ ui/shop/game_server_success.rs
 ui/shop/game_servers.rs
 ui/shop/modal.rs
 ui/slash.rs
-ui/spotify_activity.rs
-ui/spotify_card.rs
-ui/spotify_card/links.rs
-ui/spotify_card/play.rs
-ui/spotify_card/view.rs
 ui/stage.rs
 ui/start_cache.rs
 ui/status_menu.rs

@@ -20,7 +20,7 @@ impl Filter {
             Self::All => dc_intl::t("E407b7"),
             Self::Dark => dc_intl::tr("Dark"),
             Self::Light => dc_intl::tr("Light"),
-            Self::Transparent => "Transparent",
+            Self::Transparent => dc_intl::tr("Transparent"),
         }
     }
     /// The tag of the catalog's themes, the same in every language.
@@ -70,7 +70,7 @@ fn store_search(cx: &mut Context<Root>) -> Entity<Editor> {
             e.set_keeps_text(true);
             e.set_spellcheck(false);
             e.set_tab_stop(true, cx);
-            e.set_placeholder("Search by theme, author or tag".to_owned());
+            e.set_placeholder_message("Search by theme, author or tag");
             e
         });
         cx.subscribe(&ed, |_, _, event: &EditorEvent, cx| {
@@ -190,7 +190,7 @@ impl Root {
             return frame.child(preview::sample(&entry.id, detail));
         }
         frame = frame.flex().items_center().justify_center();
-        frame.child(subtle("No preview").text_size(px(13.)))
+        frame.child(subtle(dc_intl::tr("No preview")).text_size(px(13.)))
     }
 
     fn store_install(
@@ -203,7 +203,7 @@ impl Root {
         let slug = entry.id.clone();
         let busy = UI_STATE.with(|s| s.borrow().installing_ids.contains(&slug));
         if busy {
-            return subtle("Installing…")
+            return subtle(dc_intl::tr("Installing…"))
                 .flex_none()
                 .text_size(px(13.))
                 .into_any_element();
@@ -221,7 +221,7 @@ impl Root {
                 .into_any_element();
         }
         if installed && !UI_STATE.with(|s| s.borrow().confirm.as_ref() == Some(&slug)) {
-            return action("themes-reinstall", "Reinstall", None, false)
+            return action("themes-reinstall", dc_intl::tr("Reinstall"), None, false)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     confirm(Some(slug.clone()));
                     cx.notify();
@@ -229,7 +229,7 @@ impl Root {
                 .into_any_element();
         }
         let url = entry.download_url.clone();
-        let label = if installed { "Replace file" } else { dc_intl::tr("Install") };
+        let label = if installed { dc_intl::tr("Replace file") } else { dc_intl::tr("Install") };
         let button = action(
             format!("theme-store-install-{slug}"),
             label,
@@ -256,7 +256,7 @@ impl Root {
                 .is_err()
             {
                 UI_STATE.with(|s| s.borrow_mut().installing_ids.remove(&slug));
-                this.put_app_toast("Unable to download theme.".to_owned(), false, cx);
+                this.put_app_toast(dc_intl::tr("Unable to download theme.").to_owned(), false, cx);
             }
             cx.notify();
         }));
@@ -317,19 +317,19 @@ impl Root {
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let back = quiet("theme-store-back", "‹  All themes")
+        let back = quiet("theme-store-back", dc_intl::tr("‹  All themes"))
             .on_click(cx.listener(|this, _, _, cx| this.store_details(None, cx)));
         let source = if entry.curated {
-            "Built-in catalog"
+            dc_intl::tr("Built-in catalog")
         } else {
             "BetterDiscord"
         };
-        let mut byline = format!("by {}  ·  {source}", entry.author);
+        let mut byline = format!("{}  ·  {source}", dc_intl::msg!("themes.by", author = entry.author));
         if !entry.version.is_empty() {
             byline.push_str(&format!("  ·  v{}", entry.version));
         }
         if entry.downloads > 0 {
-            byline.push_str(&format!("  ·  {} downloads", entry.downloads));
+            byline.push_str(&format!("  ·  {}", dc_intl::msg!("themes.downloads", count = entry.downloads)));
         }
         let info = column()
             .gap(px(2.))
@@ -354,10 +354,7 @@ impl Root {
             );
         if installed && UI_STATE.with(|s| s.borrow().confirm.as_ref() == Some(&entry.id)) {
             detail = detail.child(
-                subtle(format!(
-                    "Replace {}? Local edits to that file will be lost.",
-                    themes::theme_filename(&entry.id)
-                ))
+                subtle(dc_intl::msg!("themes.replace-ask", file = themes::theme_filename(&entry.id)))
                 .text_color(color("--text-feedback-warning")),
             );
         }
@@ -371,16 +368,16 @@ impl Root {
             .border_t_1()
             .border_color(color("--border-subtle"));
         if entry.curated && entry.thumbnail.is_none() {
-            notes = notes.child(subtle("The preview shows a sample of this theme’s colors."));
+            notes = notes.child(subtle(dc_intl::tr("The preview shows a sample of this theme’s colors.")));
         } else if entry.thumbnail.is_some() {
             notes = notes.child(subtle(
-                "Preview from BetterDiscord. Some browser styles may look different here.",
+                dc_intl::tr("Preview from BetterDiscord. Some browser styles may look different here."),
             ));
         }
         if let Ok(source_url) = url::Url::parse(&entry.download_url)
             && let Some(host) = source_url.host_str()
         {
-            notes = notes.child(subtle(format!("Source   {host}")).text_size(px(13.)));
+            notes = notes.child(subtle(dc_intl::msg!("themes.source", host = host)).text_size(px(13.)));
         }
         if !entry.tags.is_empty() {
             notes = notes.child(subtle(entry.tags.join("  ·  ")).text_size(px(13.)));
@@ -486,17 +483,13 @@ impl Root {
         let mut panel = column().gap(px(12.)).child(bar);
         if error.is_some() {
             let note = if catalog.iter().all(|entry| entry.curated) {
-                "Can’t reach BetterDiscord. You can still browse the built-in catalog."
+                dc_intl::tr("Can’t reach BetterDiscord. You can still browse the built-in catalog.")
             } else {
-                "Can’t refresh BetterDiscord. Showing the last catalog."
+                dc_intl::tr("Can’t refresh BetterDiscord. Showing the last catalog.")
             };
             panel = panel.child(subtle(note).text_size(px(13.)));
         }
-        let summary = if count == 1 {
-            "1 theme".to_owned()
-        } else {
-            format!("{count} themes")
-        };
+        let summary = dc_intl::msg!("themes.count", count = count);
         let options = row().justify_between().flex_wrap().child(filters).child(
             row()
                 .gap(px(10.))
@@ -513,9 +506,9 @@ impl Root {
                         .items_center()
                         .py(px(32.))
                         .gap(px(8.))
-                        .child(title("No themes found"))
+                        .child(title(dc_intl::tr("No themes found")))
                         .child(
-                            quiet("themes-reset-search", "Clear search and filters")
+                            quiet("themes-reset-search", dc_intl::tr("Clear search and filters"))
                                 .text_color(color("--text-link"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     UI_STATE.with(|s| s.borrow_mut().store_filter = Filter::All);

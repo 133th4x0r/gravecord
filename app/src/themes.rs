@@ -668,7 +668,7 @@ pub fn read_import(path: &Path) -> anyhow::Result<(String, String)> {
     let meta = std::fs::metadata(path)?;
     anyhow::ensure!(
         meta.is_file() && meta.len() <= 8 * 1024 * 1024,
-        "Choose a CSS file up to 8 MB."
+        dc_intl::tr("Choose a CSS file up to 8 MB.")
     );
     let css = std::fs::read_to_string(path)?;
     Ok((slug.to_owned(), css))
@@ -680,7 +680,7 @@ fn validate_css(css: &str) -> anyhow::Result<()> {
         !source.starts_with('<')
             && !source.contains('\0')
             && (source.contains("@import") || (source.contains('{') && source.contains('}'))),
-        "No CSS rules or imports found."
+        dc_intl::tr("No CSS rules or imports found.")
     );
     Ok(())
 }
@@ -692,7 +692,7 @@ pub fn install_local_theme(slug: &str, css: &str, replace: bool) -> anyhow::Resu
     let path = dir.join(&filename);
     anyhow::ensure!(
         replace || !path.try_exists()?,
-        "This file already exists. Manage it in Installed."
+        dc_intl::tr("This file already exists. Manage it in Installed.")
     );
     if replace {
         write_atomic(&path, css.as_bytes())?;

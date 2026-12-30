@@ -390,7 +390,6 @@ own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
 own ui/plugin_hooks/last_online.rs fn text
 own ui/server_members.rs let plural
-own ui/settings/themes/custom.rs let caption
 own ui/login.rs .notice#1
 own ui/plugin_hooks/better_invites.rs fn expiry_label
 own ui/plugin_hooks/better_mutual_servers.rs *
@@ -526,3 +525,9 @@ hidden ui/clips/system_shell.rs fn report
 hidden ui/clips/system_shell.rs write!
 hidden ui/favorites.rs const AUTO_ADDED_THREADS_CATEGORY
 drawn ui/mfa_step.rs const UNSUPPORTED
+drawn ui/spotify_card/links.rs fn label
+hidden ui/spotify_card.rs fn clean_title
+hidden ui/settings/theme_state.rs fn save_current_custom_theme_file
+hidden themes.rs = store_error
+hidden ui/checkpoint_data.rs TraitOption.name_en
+hidden ui/checkpoint_data.rs TraitOption.name_tr
