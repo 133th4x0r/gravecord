@@ -302,17 +302,17 @@ fn captcha_notice(
     failed: bool,
     no_runtime: bool,
     in_browser: bool,
-) -> Option<(&'static str, &'static [(CaptchaAction, &'static str)])> {
+) -> Option<(&'static str, Vec<(CaptchaAction, &'static str)>)> {
     if in_browser {
         return Some((
             dc_intl::tr("Finish the captcha in your browser, then come back."),
-            &[(CaptchaAction::Browser, dc_intl::tr("Open it again"))],
+            vec![(CaptchaAction::Browser, dc_intl::tr("Open it again"))],
         ));
     }
     if no_runtime {
         return Some((
             dc_intl::tr("This system has no WebView2 Runtime to show the captcha."),
-            &[
+            vec![
                 (CaptchaAction::Browser, dc_intl::tr("Solve it in your browser")),
                 (CaptchaAction::GetRuntime, dc_intl::tr("Get WebView2")),
             ],
@@ -321,7 +321,7 @@ fn captcha_notice(
     if failed {
         return Some((
             dc_intl::tr("The captcha could not load here."),
-            &[(CaptchaAction::Browser, dc_intl::tr("Solve it in your browser"))],
+            vec![(CaptchaAction::Browser, dc_intl::tr("Solve it in your browser"))],
         ));
     }
     None
@@ -2950,7 +2950,7 @@ impl LoginView {
                                             } else {
                                                 "captcha-action-1"
                                             },
-                                            label,
+                                            *label,
                                             *kind,
                                         )
                                     },
