@@ -4168,6 +4168,10 @@ mod gravecord_gpui_tests {
                     })
                     .collect()
             });
+            // The display's next frame is enough: no timer has to run out first. The page that has just opened may
+            // have all drawn once more in it.
+            assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+            cx.run_until_parked();
             watch.take();
             for _ in 0..3 {
                 frame(cx, 16);
