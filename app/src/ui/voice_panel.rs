@@ -569,9 +569,7 @@ impl Root {
         {
             self.close_panel_popout(cx);
         }
-        if self.panel.popout == Some(Popout::Camera)
-            && super::settings::voice_camera::cameras().is_empty()
-        {
+        if self.panel.popout == Some(Popout::Camera) && !self.has_camera(cx) {
             self.close_panel_popout(cx);
         }
         let Some(popout) = self.panel.popout else {
@@ -1558,7 +1556,7 @@ impl Root {
 
     /// A right click on the panel's camera button (module 375341 `TO`): its menu, none without a camera.
     pub(super) fn voice_panel_camera_menu(&mut self, cx: &mut Context<Self>) {
-        if super::settings::voice_camera::cameras().is_empty() {
+        if !self.has_camera(cx) {
             return;
         }
         self.clear_tip();

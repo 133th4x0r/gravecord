@@ -525,8 +525,7 @@ impl Root {
             };
             // 760571 `T`: the video card needs video support and at least one camera. A capture run has the
             // synthetic source standing in for one.
-            let can_video =
-                video_mode && (cfg!(feature = "capture") || !dc_voice::camera_devices().is_empty());
+            let can_video = video_mode && (cfg!(feature = "capture") || self.has_camera(cx));
             cards.push(Card {
                 channel: id,
                 caller: sender.id,
