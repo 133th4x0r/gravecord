@@ -163,6 +163,12 @@ pub(in crate::ui) fn generation() -> usize {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// Counts a change of the custom theme, as a test on another thread does while it shows one.
+#[cfg(all(test, feature = "capture"))]
+pub(in crate::ui) fn count_change_for_test() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// What [`overlay`] reads besides the name: changes with the colour theme and with every edit of the custom one.
 pub(in crate::ui) fn look() -> (usize, usize) {
     (ACTIVE.load(Ordering::Relaxed), generation())
