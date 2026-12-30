@@ -192,29 +192,38 @@ fn timeout_label(seconds: i64) -> String {
     dc_intl::format(key, &[(name, dc_intl::Arg::Num(count))])
 }
 
-/// A part of the segmented duration control: contiguous 32px buttons, the picked one filled brand. The parts give way
-/// with an ellipsis when the row is too long for the dialog (`item_Wzc60b`: `overflow: hidden`).
+/// A part of the segmented duration control: contiguous 32px buttons, the picked one filled brand. The room the words
+/// leave in the dialog is shared evenly (`selectorButton_xCDvT_`: `flex: 1 1 auto; min-width: 36px; padding: 6px 0`),
+/// and the parts have one line between them (`item_Wzc60b`: `border-width: 1px 1px 1px 0`).
 fn duration_segment(index: usize, last: usize, on: bool, text: String) -> gpui::Stateful<gpui::Div> {
     div()
         .id(gpui::SharedString::from(format!("timeout-duration-{index}")))
         .debug_selector(move || format!("timeout-duration-{index}"))
         .h(px(32.))
-        .min_w_0()
-        .pl(px(if index == 0 { 15. } else { 14. }))
-        .pr(px(if index == 0 { 16. } else { 15. }))
+        .flex_auto()
+        .min_w(px(36.))
+        .overflow_hidden()
         .border_1()
+        .when(index != 0, |d| d.border_l_0())
         .border_color(color("--border-subtle"))
         .when(index == 0, |d| d.rounded_tl(px(8.)).rounded_bl(px(8.)))
         .when(index == last, |d| d.rounded_tr(px(8.)).rounded_br(px(8.)))
         .flex()
         .items_center()
+        .justify_center()
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(600.))
         .when(on, |d| d.bg(color("--brand-500")))
         .text_color(color(if on { "--white" } else { "--text-default" }))
-        .child(div().min_w_0().truncate().child(text))
+        .child(
+            div()
+                .debug_selector(move || format!("timeout-duration-words-{index}"))
+                .flex_none()
+                .whitespace_nowrap()
+                .child(text),
+        )
 }
 
 /// The nickname field's length (module 752118 `maxLength: 32`).
@@ -1300,7 +1309,7 @@ mod tests {
         );
     }
 
-    /// A row too long for the dialog gives way inside it: the last duration ends at its edge.
+    /// The durations fill the dialog's width and end at its edge, and their words stay whole as long as they fit.
     #[cfg(feature = "capture")]
     #[gpui::test]
     fn long_durations_stay_in_the_dialog(cx: &mut gpui::TestAppContext) {
@@ -1316,15 +1325,35 @@ mod tests {
                 })))
             }
         }
-        for (width, fits) in [(2000., true), (432., false)] {
-            let (_view, cx) = cx.add_window_view(|_, _| Row(width));
+        let (view, cx) = cx.add_window_view(|_, _| Row(900.));
+        let mut row = |width: f32| {
+            view.update(cx, |row, cx| {
+                row.0 = width;
+                cx.notify();
+            });
             cx.run_until_parked();
-            let first = cx.debug_bounds("timeout-duration-0").unwrap();
-            let last = cx.debug_bounds("timeout-duration-5").unwrap();
-            assert_eq!(first.left(), px(0.));
-            assert!(last.right() <= px(width + 0.5), "{last:?}");
-            assert_eq!(last.right() < px(width - 1.), fits);
+            const PARTS: [[&str; 2]; 6] = [
+                ["timeout-duration-0", "timeout-duration-words-0"],
+                ["timeout-duration-1", "timeout-duration-words-1"],
+                ["timeout-duration-2", "timeout-duration-words-2"],
+                ["timeout-duration-3", "timeout-duration-words-3"],
+                ["timeout-duration-4", "timeout-duration-words-4"],
+                ["timeout-duration-5", "timeout-duration-words-5"],
+            ];
+            PARTS.map(|part| part.map(|name| cx.debug_bounds(name).unwrap()))
+        };
+        let free = row(900.);
+        assert_eq!(free[5][0].right(), px(900.));
+        // The words, the seven lines and a pixel at each side of each.
+        let width = free.iter().map(|[_, words]| words.size.width.as_f32()).sum::<f32>().ceil() + 7. + 12.;
+        let tight = row(width);
+        assert_eq!(tight[5][0].right(), px(width));
+        for ([part, words], [_, free]) in tight.into_iter().zip(free) {
+            // Edges stand on whole pixels, so a width may differ by one.
+            assert!(words.size.width + px(1.) >= free.size.width, "{words:?} {free:?}");
+            assert!(words.left() >= part.left() && words.right() <= part.right(), "{part:?} {words:?}");
         }
+        assert_eq!(row(300.)[5][0].right(), px(300.));
     }
 
     #[test]
