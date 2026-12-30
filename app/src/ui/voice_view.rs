@@ -799,7 +799,7 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .child(div().min_w_0().truncate().child(text))
     };
     let live = pill(
-        dc_intl::t("dI3q4h").to_uppercase(),
+        dc_intl::uppercase(dc_intl::t("dI3q4h")),
         "--badge-critical-background",
     )
     .rounded_r(px(crate::ui::theme_radius(16.)));
@@ -1759,7 +1759,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(mid("--badge-secondary-text"))
                             .child(icon("clips_clips", 12., "--badge-secondary-text"))
-                            .child(dc_intl::tr("Enabled").to_uppercase()),
+                            .child(dc_intl::uppercase(dc_intl::tr("Enabled"))),
                         cx,
                     ),
                 )
@@ -3175,7 +3175,7 @@ impl Root {
             };
             let quality = stream.label.clone();
             let live = pill(
-                dc_intl::t("dI3q4h").to_uppercase(),
+                dc_intl::uppercase(dc_intl::t("dI3q4h")),
                 "--badge-critical-background",
             )
             .rounded_r(px(crate::ui::theme_radius(16.)));

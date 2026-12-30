@@ -837,7 +837,7 @@ pub(super) fn render_squad_card(
                         .text_size(px(10.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--white"))
-                        .child("BETA"),
+                        .child(dc_intl::uppercase(dc_intl::t("oW0eUd"))),
                 ),
         )
         // 2-col body
@@ -1298,7 +1298,7 @@ pub(super) fn render_boost_and_payment_blocks(
                         .text_size(px(12.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-muted"))
-                        .child(dc_intl::t("Sb6wI1").to_uppercase()),
+                        .child(dc_intl::uppercase(dc_intl::t("Sb6wI1"))),
                 )
                 .child(
                     div()

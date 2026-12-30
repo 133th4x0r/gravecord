@@ -532,14 +532,15 @@ impl Root {
             dc_intl::format(key, &[("count", dc_intl::Arg::Num(count as f64))])
         };
         // The button's width is the text's in Chromium (`button_F7qvhY sm`: 123.125 and 93.2656 in the dump); gpui's
-        // text is a little wider, so the dump's width is fixed here.
+        // text is a little wider, so the padding is 3px less than there and the dump's width is the least one.
         let small_button = |id: &'static str, label: &'static str, width: f32| {
             div()
                 .id(id)
+                .flex_none()
                 .h(px(32.))
-                .w(px(width))
+                .min_w(px(width))
                 .justify_center()
-                .px(px(11.))
+                .px(px(8.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--control-primary-border-default"))
@@ -1871,11 +1872,10 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(color("--text-default"))
-                            .child(self.text_with_link(
+                            .child(self.link_in_text(
                                 "server-bans-safety",
-                                "Bans by default are by account and IP. A user can circumvent an IP ban by using a proxy. Ban circumvention can be made very hard by enabling phone verification in ",
-                                "Safety Setup",
-                                ".",
+                                super::message_text::split_message("JcZ36i", &[], "$link"),
+                                super::message_text::link_style(),
                                 cx,
                                 |this, _| {
                                     if let Some(open) = this.server_settings.as_mut() {

@@ -347,13 +347,13 @@ const FRACTIONAL_PREMIUM_ARTICLE: &str =
 
 /// Header wordmark (`b` of module 231308: `PREMIUM_PAYMENT_STARTED` -> NITRO, `PREMIUM_UPDATED` -> NITRO UPDATED,
 /// `PREMIUM_ACTIVATED` -> NITRO ACTIVATED).
-pub(crate) fn confirm_banner_wordmark(state: &ConfirmState) -> &'static str {
+pub(crate) fn confirm_banner_wordmark(state: &ConfirmState) -> String {
     if state.pending_payment {
-        "NITRO"
+        "NITRO".to_owned()
     } else if state.starting_plan.is_some() {
-        "NITRO UPDATED"
+        dc_intl::uppercase(dc_intl::t("75Wt0E"))
     } else {
-        "NITRO ACTIVATED"
+        dc_intl::uppercase(dc_intl::t("QWljxE"))
     }
 }
 
@@ -880,7 +880,7 @@ pub(crate) fn build_plan_selector_row(
             } else {
                 None
             },
-            badge_text: savings_badge.map(|s| format!("{s} OFF")),
+            badge_text: savings_badge.map(|s| dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = s))),
             disabled: is_current_plan,
         };
     }
@@ -951,7 +951,7 @@ pub(crate) fn build_plan_selector_row(
                 } else {
                     Some(pct_text)
                 },
-                badge_text: savings_badge.map(|s| format!("{s} OFF")),
+                badge_text: savings_badge.map(|s| dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = s))),
                 disabled: is_current_plan,
             };
         }
@@ -969,7 +969,7 @@ pub(crate) fn build_plan_selector_row(
         sub_text: regular_price.to_owned(),
         sub_text_strikethrough: None,
         secondary_sub_text: secondary,
-        badge_text: savings_badge.map(|s| format!("{s} OFF")),
+        badge_text: savings_badge.map(|s| dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = s))),
         disabled: is_current_plan,
     }
 }
@@ -1766,7 +1766,7 @@ impl Root {
                                 .text_size(px(10.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--white"))
-                                .child("BETA"),
+                                .child(dc_intl::uppercase(dc_intl::t("oW0eUd"))),
                         )
                     })
                     .children(offer_badge.map(|badge| {
@@ -2027,7 +2027,7 @@ impl Root {
                         .line_height(px(13.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--white"))
-                        .child("POPULAR"),
+                        .child(dc_intl::uppercase(dc_intl::t("6bEcYr"))),
                 )
         }))
         .child(
@@ -3602,7 +3602,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
-                            .child(format!("{badge} OFF"))
+                            .child(dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = badge)))
                     })),
             )
             .child(

@@ -963,7 +963,7 @@ impl Root {
                                     .font_weight(FontWeight(600.))
                                     .text_color(rgb(0x000000))
                                     // `gameRankPill`: upper case, as the capture shows ("#2 GLOBAL RANK").
-                                    .child(dc_intl::msg!("ehZXlZ", rank = rank).to_uppercase()),
+                                    .child(dc_intl::uppercase(&dc_intl::msg!("ehZXlZ", rank = rank))),
                             )
                     }))
                     .child(

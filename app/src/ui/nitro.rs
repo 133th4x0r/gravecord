@@ -419,7 +419,7 @@ const WHATS_NEW: [Bento; 3] = [
         large: false,
         art_left: false,
         youtube: false,
-        caption: Some("BETA"),
+        caption: Some("oW0eUd"),
         title: "Unlock more Orbs with Nitro",
         body: ORBS_BODY,
         link: None,
@@ -1349,7 +1349,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
-                            .child(caption)
+                            .child(dc_intl::uppercase(dc_intl::t(caption)))
                     }),
             )
             .children(
@@ -1701,7 +1701,7 @@ impl Root {
                 )
             }));
         // Module 543213: top-rim offer pill + Wumpus mascot accessible alt labels (`02VBaY` / `XP8vWR`).
-        let rim_pill_text: Option<&'static str> =
+        let rim_pill_text: Option<String> =
             super::premium_upsell::resolve_upsell_offer(self.fetched.get("user-offer"), sku).1;
         let mascot_alt = if nitro {
             dc_intl::t("02VBaY")
@@ -2180,7 +2180,7 @@ impl Root {
             .line_height(px(16.))
             .font_weight(FontWeight(700.))
             .text_color(color("--white"))
-            .child("POPULAR");
+            .child(dc_intl::uppercase(dc_intl::t("6bEcYr")));
         div()
             .id("nitro-compare")
             .relative()

@@ -3042,7 +3042,7 @@ fn beta_badge() -> impl IntoElement {
         .bg(color("--background-mod-strong"))
         .flex()
         .items_center()
-        .child(text(10., 12., 700., "--text-default").child("BETA"))
+        .child(text(10., 12., 700., "--text-default").child(dc_intl::uppercase(dc_intl::t("oW0eUd"))))
 }
 
 #[cfg(test)]

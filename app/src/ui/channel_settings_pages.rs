@@ -847,6 +847,8 @@ impl Root {
                 )
             })
             .collect::<Vec<_>>();
+        let (_, create, _) = super::message_text::split_message("97VdNm", &[], "$link");
+        let (before, after) = super::message_text::around_message("97VdNm", "", "$link");
         div()
             .flex()
             .flex_col()
@@ -855,17 +857,18 @@ impl Root {
                 div()
                     .mb(px(20.))
                     .flex()
+                    .flex_wrap()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-subtle"))
-                    .child("Here\u{2019}s a list of all active invite links. You can revoke any one or\u{a0}")
+                    .child(before)
                     .child(
                         div()
                             .id("channel-invites-create")
                             .cursor_pointer()
                             .text_color(color("--text-link"))
                             .hover(|style| style.underline())
-                            .child("create one")
+                            .child(create)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.channel_settings = None;
                                 if let Some(guild) = this.guild {
@@ -874,7 +877,7 @@ impl Root {
                                 this.open_invite(cx);
                             })),
                     )
-                    .child("."),
+                    .child(after),
             )
             .child({
                 // `inviteDisabledContainer_k0kUi1` (a row 8px apart): Security Actions for the whole server, "Enable

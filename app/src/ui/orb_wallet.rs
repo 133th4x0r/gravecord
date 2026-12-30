@@ -744,7 +744,7 @@ impl Root {
                                                     .text_size(px(11.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("FkfrRH").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("FkfrRH"))),
                                             ),
                                     )
                                     .child(
@@ -1104,7 +1104,7 @@ impl Root {
                                                             .font_weight(FontWeight(700.))
                                                             .text_color(color("--text-muted"))
                                                             .child(
-                                                                dc_intl::t("XKj5L9").to_uppercase(),
+                                                                dc_intl::uppercase(dc_intl::t("XKj5L9")),
                                                             ),
                                                     )
                                                     .child(
@@ -1213,7 +1213,7 @@ impl Root {
                                                     .text_size(px(12.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(dc_intl::t("H6Ny8N").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("H6Ny8N"))),
                                             )
                                             .child(
                                                 div()

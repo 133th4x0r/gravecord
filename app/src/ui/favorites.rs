@@ -451,7 +451,7 @@ impl Root {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--white"))
-                                            .child("BETA"),
+                                            .child(dc_intl::uppercase(dc_intl::t("oW0eUd"))),
                                     )
                                     .child(
                                         div()
@@ -1215,7 +1215,7 @@ impl Root {
             let cat_id = *cat_id;
             let collapsed = *collapsed;
             let label = if cat_name.trim().is_empty() {
-                dc_intl::tr("Favorites").to_uppercase()
+                dc_intl::uppercase(dc_intl::tr("Favorites"))
             } else {
                 cat_name.to_uppercase()
             };

@@ -598,8 +598,7 @@ impl Root {
                 answer["errors"]["domain"]["_errors"][0]["message"]
                     .as_str()
                     .or(answer["message"].as_str())
-                    .unwrap_or("An unknown error occurred.")
-                    .to_owned(),
+                    .map_or_else(|| format!("{}.", dc_intl::t("v/OAcs")), str::to_owned),
             );
         }
         cx.notify();
@@ -936,8 +935,8 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(16.))
-                .child(text("1. Sign in to your domain name provider".to_owned()))
-                .child(text("2. Create a new DNS record:".to_owned()))
+                .child(text(format!("1. {}", dc_intl::t("yOxxA+"))))
+                .child(text(format!("2. {}", dc_intl::t("cSURbq"))))
                 .child(
                     div()
                         .flex()

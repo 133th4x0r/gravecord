@@ -123,7 +123,7 @@ pub(super) fn label_extent(
     let description_cap = description_max_width(window);
     // The NEW badge: 8px gap, 8px padding each side around 12px semibold text.
     let badge_width = if badge {
-        px(8. + 16.) + measure(window, badge_text(label), 12., 600.)
+        px(8. + 16.) + measure(window, &badge_text(label), 12., 600.)
     } else {
         px(0.)
     };
@@ -238,11 +238,11 @@ pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
 }
 
 /// The badge beside a row's title: NEW, and BETA for Show Favorites server (`badge: "beta"`, module 158935 `ne`).
-fn badge_text(label: &str) -> &'static str {
+fn badge_text(label: &str) -> String {
     if label == "Show Favorites server" {
-        "BETA"
+        dc_intl::uppercase(dc_intl::t("oW0eUd"))
     } else {
-        dc_intl::tr("NEW")
+        dc_intl::tr("NEW").to_owned()
     }
 }
 

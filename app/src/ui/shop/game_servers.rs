@@ -707,7 +707,7 @@ impl Root {
                                     })
                                     .child(text(14., 18., 600., "--control-primary-text-default").child(
                                         if is_waking {
-                                            "Starting...".to_owned()
+                                            format!("{}...", dc_intl::t("SgjaXI"))
                                         } else {
                                             dc_intl::t("TMzy7d").to_owned()
                                         },

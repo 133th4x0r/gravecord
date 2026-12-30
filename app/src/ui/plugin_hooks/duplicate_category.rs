@@ -209,7 +209,7 @@ impl Root {
                             .text_size(px(12.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-muted"))
-                            .child("CATEGORY NAME"),
+                            .child(dc_intl::uppercase(dc_intl::t("OCAkGP"))),
                     )
                     .child(
                         div()

@@ -328,7 +328,7 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
             .font_weight(FontWeight(600.))
             .text_color(color("--primary-200"))
             .group_hover(group, |style| style.text_color(color("--white")))
-            .child(dc_intl::t!("F+x38C").to_uppercase()),
+            .child(dc_intl::uppercase(dc_intl::t("F+x38C"))),
     )
 }
 

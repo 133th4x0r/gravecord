@@ -1474,7 +1474,7 @@ pub(super) fn beta_badge() -> AnyElement {
         .line_height(px(16.))
         .font_weight(FontWeight(600.))
         .text_color(gpui::white())
-        .child("BETA")
+        .child(dc_intl::uppercase(dc_intl::t("oW0eUd")))
         .into_any_element()
 }
 

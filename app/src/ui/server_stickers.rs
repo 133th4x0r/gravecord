@@ -1419,7 +1419,7 @@ impl Root {
                     .text_size(px(12.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--white"))
-                    .child("UNLOCKED")
+                    .child(dc_intl::uppercase(dc_intl::t("dNGM0v")))
                     .into_any_element(),
             )
         } else if card.status {

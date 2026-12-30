@@ -1125,7 +1125,7 @@ impl Root {
                                                         .text_size(px(12.))
                                                         .font_weight(FontWeight(700.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("QXf93A").to_uppercase()),
+                                                        .child(dc_intl::uppercase(dc_intl::t("QXf93A"))),
                                                 )
                                                 .child(
                                                     div()

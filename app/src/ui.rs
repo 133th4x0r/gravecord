@@ -743,7 +743,7 @@ fn theme_mention_mark(look: dc_themes::MentionLook) -> Option<gpui::Div> {
 
 /// `label` as the theme's `text-transform` shows it.
 fn theme_label(label: String, style: dc_themes::LabelStyle) -> String {
-    if style.uppercase { label.to_uppercase() } else { label }
+    if style.uppercase { dc_intl::uppercase(&label) } else { label }
 }
 
 /// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
@@ -6062,8 +6062,7 @@ impl Root {
                             let msg = body["body"]["message"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or("Unable to join server.")
-                                .to_owned();
+                                .map_or_else(|| format!("{}.", dc_intl::t("u/xsK9")), str::to_owned);
                             self.put_app_toast(msg, false, cx);
                         }
                         cx.notify();

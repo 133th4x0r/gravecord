@@ -838,9 +838,9 @@ impl Root {
                     .child(icon("home_nitro", 20., "--text-overlay-light"))
                     .child(text(15., 20., 700., "--text-overlay-light").child(
                         if modal.offer.is_tier0 {
-                            "NITRO BASIC"
+                            dc_intl::uppercase(dc_intl::t("UbWtn5"))
                         } else {
-                            "NITRO"
+                            "NITRO".to_owned()
                         },
                     )),
             )

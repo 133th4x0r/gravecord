@@ -1285,7 +1285,7 @@ impl Root {
                                             .text_size(px(10.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--white"))
-                                            .child("BETA"),
+                                            .child(dc_intl::uppercase(dc_intl::t("oW0eUd"))),
                                     ),
                             )
                             .child(

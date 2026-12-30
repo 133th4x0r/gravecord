@@ -190,8 +190,8 @@ impl Root {
                 let msg = inner["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Failed to resend verification code.");
-                self.put_app_toast(msg.to_owned(), false, cx);
+                    .map_or_else(|| format!("{}.", dc_intl::t("3AXMYu")), str::to_owned);
+                self.put_app_toast(msg, false, cx);
             }
             return;
         }
@@ -687,7 +687,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-subtle"))
-                                    .child(dc_intl::t("8mZX6M").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::t("8mZX6M"))),
                             )
                             .child(
                                 div()

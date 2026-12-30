@@ -538,7 +538,7 @@ impl Root {
                                         color("--input-placeholder-text-default")
                                     })
                                     .child(name.as_ref().map_or_else(
-                                        || "Select an option".to_owned(),
+                                        || dc_intl::t("Mh6DiM").trim_end_matches(['.', '。']).to_owned(),
                                         |name| format!("#{name}"),
                                     )),
                             )

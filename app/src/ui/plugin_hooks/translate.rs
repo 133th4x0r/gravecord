@@ -199,7 +199,7 @@ fn lang_name(code: &str) -> &str {
     LANGUAGES
         .iter()
         .find(|(c, _)| c.eq_ignore_ascii_case(code))
-        .map_or(code, |(_, name)| *name)
+        .map_or(code, |(_, name)| dc_intl::tr(name))
 }
 
 impl Root {
@@ -556,7 +556,7 @@ impl Root {
                                                 .truncate()
                                                 .text_size(px(13.))
                                                 .text_color(color("--text-strong"))
-                                                .child(*label),
+                                                .child(dc_intl::tr(label)),
                                         )
                                         .child(
                                             div()

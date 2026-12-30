@@ -1057,11 +1057,11 @@ pub(super) fn new_badge() -> impl IntoElement {
 
 /// The BETA pill.
 pub(super) fn beta_badge() -> impl IntoElement {
-    badge("BETA")
+    badge(dc_intl::uppercase(dc_intl::t("oW0eUd")))
 }
 
 /// `badge_...`: a pill beside a title, NEW or BETA.
-fn badge(text: &'static str) -> impl IntoElement {
+fn badge(text: impl IntoElement) -> impl IntoElement {
     div()
         .flex_none()
         .h(px(16.))

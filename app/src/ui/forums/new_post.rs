@@ -1082,7 +1082,7 @@ impl Root {
                                 .line_height(px(15.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(gpui::rgb(0xe4e4e6))
-                                .child(dc_intl::t("F+x38C").to_uppercase()),
+                                .child(dc_intl::uppercase(dc_intl::t("F+x38C"))),
                         ),
                 )
             })
@@ -1103,7 +1103,7 @@ impl Root {
                         } else {
                             gpui::black()
                         })
-                        .child(dc_intl::t("QEW81z").to_uppercase()),
+                        .child(dc_intl::uppercase(dc_intl::t("QEW81z"))),
                 )
             })
             .when_some(picture, |card, (picture, size)| {

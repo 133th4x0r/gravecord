@@ -853,7 +853,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-strong"))
-                                    .child(*text),
+                                    .child(dc_intl::tr(text)),
                             ),
                     )
                     .into_any_element()

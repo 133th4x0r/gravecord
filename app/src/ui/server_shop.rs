@@ -928,7 +928,7 @@ impl Root {
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-muted"))
-                                        .child(dc_intl::t("qe4kTa").to_uppercase()),
+                                        .child(dc_intl::uppercase(dc_intl::t("qe4kTa"))),
                                 )
                                 .child(
                                     div()
@@ -988,7 +988,7 @@ impl Root {
                                                         .text_size(px(11.))
                                                         .font_weight(FontWeight(700.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("mBvLev").to_uppercase()),
+                                                        .child(dc_intl::uppercase(dc_intl::t("mBvLev"))),
                                                 )
                                                 .children(
                                                     ServerShopSort::MENU_ORDER.into_iter().map(
@@ -1398,7 +1398,7 @@ impl Root {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--text-muted"))
-                                            .child(dc_intl::t("DWYJua").to_uppercase()),
+                                            .child(dc_intl::uppercase(dc_intl::t("DWYJua"))),
                                     )
                                     .children(att_rows),
                             )
@@ -1414,7 +1414,7 @@ impl Root {
                                                     .text_size(px(11.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(dc_intl::t("o9xphc").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("o9xphc"))),
                                             )
                                             .child(pill),
                                     )

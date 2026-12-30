@@ -612,7 +612,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::t("JGDkfg").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::t("JGDkfg"))),
                             )
                             .children(HUB_TEMPLATES.iter().map(|(tid, key)| {
                                 tpl_row(SharedString::from(format!("hub-tpl-{tid}")), tid, key)
@@ -680,7 +680,7 @@ impl Root {
                             .gap(px(8.))
                             .child(
                                 text(12., 16., 700., "--text-muted")
-                                    .child(dc_intl::tr("Server Name").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::tr("Server Name"))),
                             )
                             .child(
                                 div()

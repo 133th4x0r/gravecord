@@ -262,7 +262,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-muted"))
-                        .child(dc_intl::t(header).to_uppercase()),
+                        .child(dc_intl::uppercase(dc_intl::t(header))),
                 )
                 .children(shown.iter().map(|b| {
                     let guild_id = self.role_subscription_modal.as_ref().map(|m| m.guild_id);
@@ -565,7 +565,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-muted"))
-                        .child(dc_intl::t("FJZmYx").to_uppercase()),
+                        .child(dc_intl::uppercase(dc_intl::t("FJZmYx"))),
                 )
                 .child(
                     div()

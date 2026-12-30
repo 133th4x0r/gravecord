@@ -350,7 +350,7 @@ impl Root {
                                     } else {
                                         color("--text-subtle")
                                     })
-                                    .child(dc_intl::t("dI4d4S").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::t("dI4d4S"))),
                             )
                             .child(
                                 div()
@@ -398,7 +398,7 @@ impl Root {
                                     } else {
                                         color("--text-subtle")
                                     })
-                                    .child(dc_intl::t("CIGa+7").to_uppercase()),
+                                    .child(dc_intl::uppercase(dc_intl::t("CIGa+7"))),
                             )
                             .child(
                                 div()

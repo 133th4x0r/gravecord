@@ -992,7 +992,7 @@ impl Root {
                                                 .line_height(px(15.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(rgb(0xe4e4e6))
-                                                .child(dc_intl::t("F+x38C").to_uppercase()),
+                                                .child(dc_intl::uppercase(dc_intl::t("F+x38C"))),
                                         ),
                                 )
                             }),

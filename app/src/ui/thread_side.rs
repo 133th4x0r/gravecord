@@ -1498,7 +1498,7 @@ impl Root {
                     .child(thread.name.clone()),
             )
             .children(owner.map(|(id, owner)| {
-                let (before, after) = super::message_text::around_message("imPXd5", &owner, "usernameHook");
+                let (before, after) = super::message_text::around_message("imPXd5", "-", "usernameHook");
                 gpui::div()
                     .mb(px(2.))
                     .flex()

@@ -1236,7 +1236,7 @@ impl Root {
         card_embed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = dc_intl::t!("F+x38C").to_uppercase();
+        let label = dc_intl::uppercase(dc_intl::t("F+x38C"));
         div()
             .id(SharedString::from(format!("{group}-spoiler-overlay")))
             .parity("embed-spoiler-overlay")

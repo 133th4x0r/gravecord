@@ -137,7 +137,7 @@ fn flag_bits(application: &Value) -> u64 {
 pub(crate) fn activity_notification_label_text(label_type: u64) -> Option<String> {
     match label_type {
         1 => Some(dc_intl::t("PHioKd").to_owned()),
-        2 => Some(dc_intl::t("/qdhkk").to_uppercase()),
+        2 => Some(dc_intl::uppercase(dc_intl::t("/qdhkk"))),
         _ => None,
     }
 }
@@ -521,7 +521,7 @@ impl Root {
                                 .gap(px(4.))
                                 .when(card.promoted, |row| {
                                     row.child(pill(
-                                        "PROMOTED".into(),
+                                        dc_intl::uppercase(dc_intl::t("/eVltv")).into(),
                                         "--badge-expressive-background",
                                         "--badge-expressive-border",
                                         "--badge-expressive-text",

@@ -983,7 +983,7 @@ impl Root {
                                         .line_height(px(14.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--white"))
-                                        .child(dc_intl::tr("Default").to_uppercase()),
+                                        .child(dc_intl::uppercase(dc_intl::tr("Default"))),
                                 )
                             }),
                     )

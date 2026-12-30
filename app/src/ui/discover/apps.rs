@@ -1585,7 +1585,7 @@ impl Root {
                                         .gap(px(16.))
                                         .child(
                                             text(14., 18., 600., "--text-strong")
-                                                .child("You Might Also Like"),
+                                                .child(dc_intl::t("E8wCnk")),
                                         )
                                         .child(
                                             div().grid().grid_cols(2).gap(px(16.)).children(
@@ -1720,19 +1720,14 @@ impl Root {
                     }),
             );
         }
-        content = content.child(self.app_markdown(
-            &format!(
-                "All apps can access a set of baseline data. Please visit the [Help Center]({DATA_ACCESS_HELP}) to learn more."
-            ),
-            cx,
-        ));
+        let linked = |key: &str, url: &str| {
+            let (before, link, after) = crate::ui::message_text::split_message(key, &[], "$link");
+            format!("{before}[{link}]({url}){after}")
+        };
+        content = content.child(self.app_markdown(&linked("iWxyRW", DATA_ACCESS_HELP), cx));
         if let Some(url) = privacy {
-            content = content.child(div().mt(px(8.)).child(self.app_markdown(
-                &format!(
-                    "For more information about this app's privacy practices, see the developer's [privacy policy]({url})."
-                ),
-                cx,
-            )));
+            let text = linked("agYVY5", &url);
+            content = content.child(div().mt(px(8.)).child(self.app_markdown(&text, cx)));
         }
         app_section(dc_intl::tr("Data Access"), content)
     }

@@ -218,7 +218,7 @@ impl Root {
                         div()
                             .text_size(px(12.))
                             .line_height(px(16.))
-                            .child("@everyone \u{2022} applies to all server members"),
+                            .child(format!("@everyone \u{2022} {}", dc_intl::t("JwYI3O"))),
                     ),
             )
             .child(icon("roles_arrow", 24., "--interactive-text-default"))

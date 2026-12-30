@@ -143,7 +143,7 @@ pub(crate) fn render_boost_unavailable_pill(
         } else {
             color("--text-strong")
         })
-        .child(dc_intl::t("5nrJDO").to_uppercase());
+        .child(dc_intl::uppercase(dc_intl::t("5nrJDO")));
     root.with_tip(
         "boost-unavailable-338548",
         super::tooltip::Tip::body(
@@ -1327,7 +1327,7 @@ impl Root {
                             dc_intl::tr("Server Tag"),
                             "Let your members represent your server everywhere on Discord.",
                             3u32,
-                            Some("BETA"),
+                            Some("oW0eUd"),
                         ),
                     ]
                     .map(|(id, sku_id, art, title, body, cost, badge)| {
@@ -1398,7 +1398,7 @@ impl Root {
                                         .text_size(px(11.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--control-primary-text-default"))
-                                        .child(pill),
+                                        .child(dc_intl::uppercase(dc_intl::t(pill))),
                                 )
                             })
                             .child(self.boost_art(art, 250., 140.))
@@ -2133,7 +2133,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(600.))
                             .text_color(gpui::rgb(0xffffff))
-                            .child("RECOMMENDED"),
+                            .child(dc_intl::uppercase(dc_intl::t("dZeX1z"))),
                     ),
             )
             .into_any_element()

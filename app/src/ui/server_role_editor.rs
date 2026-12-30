@@ -2781,7 +2781,7 @@ impl Root {
                             .line_height(px(12.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
-                            .child(dc_intl::t("y2b7CA").to_uppercase()),
+                            .child(dc_intl::uppercase(dc_intl::t("y2b7CA"))),
                     ),
             )
             .child(div().pb(px(8.)).flex().gap(px(8.)).children(cards))

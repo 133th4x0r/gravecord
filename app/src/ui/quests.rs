@@ -3064,7 +3064,7 @@ impl Root {
             .top(px(-4.))
             .w_full()
             .font_family(super::nitro::NITRO_FONT)
-            .child("INTRODUCING DISCORD ORBS");
+            .child(dc_intl::uppercase(dc_intl::t("BCBIlp")));
         let subtitle = text(16., 20., 400., "--text-strong")
             .text_color(rgba(0xdcdcdfcc))
             .child(dc_intl::tr("Reward Your Play. Earn through Quests. Spend in the Shop."));
@@ -3074,7 +3074,7 @@ impl Root {
             .parity_with_border("quests-hero-shop", 1.)
             .flex_none()
             // 159.7 wide in the dump (`overlay-primary`); the face here measures a little narrower.
-            .w(px(159.7))
+            .min_w(px(159.7))
             .h(px(40.))
             .px(px(16.))
             .rounded(px(8.))
@@ -3095,9 +3095,9 @@ impl Root {
             .id("quests-hero-terms")
             .flex_none()
             // 166.7 wide in the dump (`overlay-secondary`).
-            .w(px(166.7))
+            .min_w(px(166.7))
             .h(px(40.))
-            .px(px(16.))
+            .px(px(12.))
             .rounded(px(8.))
             .border_1()
             .border_color(rgba(0x97979f29))

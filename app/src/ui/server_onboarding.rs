@@ -1848,7 +1848,8 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "Check that the permissions on your To Do and Resource channels are set correctly.\n\nErrors: {}",
+                            "{}\n\nErrors: {}",
+                            dc_intl::t("iG+nZx"),
                             guide_error(body)
                         ),
                     );
@@ -1881,7 +1882,8 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "Check that the permissions on your To Do and Resource channels are set correctly.\n\nErrors: {}",
+                            "{}\n\nErrors: {}",
+                            dc_intl::t("iG+nZx"),
                             guide_error(body)
                         ),
                     );
@@ -1908,7 +1910,8 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "Check that the permissions on your To Do and Resource channels are set correctly.\n\nErrors: {}",
+                            "{}\n\nErrors: {}",
+                            dc_intl::t("iG+nZx"),
                             guide_error(body)
                         ),
                     );
@@ -6723,10 +6726,10 @@ impl Root {
                         .flex_col()
                         .child(heading_sm(dc_intl::tr("Recent Updates")))
                         .child(div().mt(px(8.)).child(body_sm_medium(
-                            "\u{2022} You can now upload custom images for New Member To Dos and Resource Pages.",
+                            format!("\u{2022} {}", dc_intl::t("z9k21H")),
                         )))
                         .child(body_sm_medium(
-                            "\u{2022} Added a custom description option for Resource pages",
+                            format!("\u{2022} {}", dc_intl::t("t1Lele")),
                         )),
                 )
                 .child(

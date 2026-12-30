@@ -674,7 +674,7 @@ impl Root {
                                     } else {
                                         color("--input-placeholder-text-default")
                                     })
-                                    .child(shown.unwrap_or_else(|| "Select an option".to_owned())),
+                                    .child(shown.unwrap_or_else(|| dc_intl::t("Mh6DiM").trim_end_matches(['.', '。']).to_owned())),
                             )
                             .child(
                                 gpui::svg()
@@ -865,7 +865,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--control-primary-text-default"))
-                        .child("BETA"),
+                        .child(dc_intl::uppercase(dc_intl::t("oW0eUd"))),
                 );
             let (row, switch) = Self::safety_switch(
                 "safety-members",

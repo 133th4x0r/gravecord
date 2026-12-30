@@ -253,7 +253,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-muted"))
-                                    .child(SharedString::from(dc_intl::t("P6TzgI").to_uppercase()))
+                                    .child(SharedString::from(dc_intl::uppercase(dc_intl::t("P6TzgI"))))
                                     .child(
                                         div()
                                             .text_color(color("--text-feedback-critical"))
@@ -307,7 +307,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-muted"))
-                                    .child(SharedString::from(dc_intl::t("/GTqXG").to_uppercase())),
+                                    .child(SharedString::from(dc_intl::uppercase(dc_intl::t("/GTqXG")))),
                             )
                             .child(
                                 div()
@@ -451,7 +451,7 @@ impl Root {
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-muted"))
                                         .child(SharedString::from(
-                                            dc_intl::t("fF4zxq").to_uppercase(),
+                                            dc_intl::uppercase(dc_intl::t("fF4zxq")),
                                         ))
                                         .child(
                                             div()

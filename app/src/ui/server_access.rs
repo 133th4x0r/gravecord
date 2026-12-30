@@ -1278,11 +1278,10 @@ impl Root {
             )
             .into_any_element();
         let card = self.invite_preview_sized(guild, None, None, Some(button), 314., cx);
-        let profile_tab = self.text_with_link(
+        let profile_tab = self.link_in_text(
             "access-profile-tab",
-            "You can\u{2019}t enable Apply from Profile if your server has \u{201c}Private Profile\u{201d} enabled. You can change this setting in the ",
-            "Profile tab",
-            ".",
+            super::message_text::split_message("Bk0VOi", &[], "profileLink"),
+            super::message_text::link_style(),
             cx,
             |this, _| {
                 if let Some(open) = this.server_settings.as_mut() {

@@ -153,7 +153,7 @@ impl Root {
         let size = self.chat_font_size();
         let translation = Translation {
             text: &text,
-            language: crate::plugins::translate_plus::language_name(&src),
+            language: dc_intl::tr(crate::plugins::translate_plus::language_name(&src)),
             note_below: false,
             line: (size * 1.375).round(),
             dismiss: |id| {

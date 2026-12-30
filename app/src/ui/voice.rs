@@ -2604,7 +2604,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(700.))
                             .text_color(gpui::rgba(0xffffffff))
-                            .child(dc_intl::t("dI3q4h").to_uppercase())
+                            .child(dc_intl::uppercase(dc_intl::t("dI3q4h")))
                             .into_any_element(),
                     );
                 }
