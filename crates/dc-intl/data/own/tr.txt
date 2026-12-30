@@ -128,7 +128,7 @@ plugins.imported-invalid = Bu sürümde karşılığı olmadığı için değiş
 plugins.imported-voice = VoiceStats: {count, plural, one {# kişiyle} other {# kişiyle}} geçirilen ses süresi.
 plugins.imported-pins = PinDMs: {count, plural, one {# kategori} other {# kategori}}.
 plugins.imported-icons = CustomFolderIcons: {count, plural, one {# klasörün} other {# klasörün}} simgesi.
-plugins.imported-edits = EditUsers: {count} kişi.
+plugins.imported-edits = EditUsers: {count, plural, one {# kişi} other {# kişi}}.
 plugins.imported-skipped = İçe aktarılmadı: {name}.
 
 settings.smooth = Yumuşak kaydırma
@@ -4383,10 +4383,10 @@ plugin.more-user-tags.staff = Yetkili
 plugin.more-user-tags.vc-mod = Ses Mod
 plugin.more-user-tags.chat-mod = Sohbet Mod
 
-plugin.folder-notification-settings.mute-folder = Klasörü Sessize Al
-plugin.folder-notification-settings.unmute-folder = Klasörün Sesini Aç
-plugin.folder-notification-settings.folder-muted = {folder} klasöründe {count, plural, one {# sunucu} other {# sunucu}} sessize alındı
-plugin.folder-notification-settings.folder-unmuted = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} sesi açıldı
+plugin.folder-notification-settings.mute-folder = Klasörü Sustur
+plugin.folder-notification-settings.unmute-folder = Klasördeki Susturmayı Kaldır
+plugin.folder-notification-settings.folder-muted = {folder} klasöründe {count, plural, one {# sunucu} other {# sunucu}} susturuldu
+plugin.folder-notification-settings.folder-unmuted = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} susturması kaldırıldı
 plugin.folder-notification-settings.folder-level = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} bildirim ayarları güncellendi
 plugin.folder-notification-settings.folder-suppression = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} engelleme ayarları güncellendi
 

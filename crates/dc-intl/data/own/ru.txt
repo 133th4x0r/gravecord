@@ -134,6 +134,7 @@ plugins.imported-invalid = Настройки, которые эта верси�
 plugins.imported-voice = VoiceStats: время в голосовых с {count, plural, one {# человеком} few {# людьми} many {# людьми} other {# человека}}.
 plugins.imported-pins = PinDMs: {count, plural, one {# категория} few {# категории} many {# категорий} other {# категории}}.
 plugins.imported-icons = CustomFolderIcons: значки {count, plural, one {# папки} few {# папок} many {# папок} other {# папки}}.
+plugins.imported-edits = EditUsers: {count, plural, one {# человек} few {# человека} many {# человек} other {# человека}}.
 plugins.imported-skipped = Не импортировано: {name}.
 
 # Settings pages of the official client: switches and texts of ours on them.
@@ -639,6 +640,7 @@ server.errors = Ошибки: {list}
 confirm.nitro-link = Вы отправляете или изменяете сообщение с эмодзи или стикером FakeNitro, но в этом канале у вас нет права встраивать ссылки. Всё равно отправить? Элементы FakeNitro будут видны только как ссылка.
 confirm.nitro-file = Это сообщение нельзя отправить: в нём анимированный стикер FakeNitro, а у вас нет права прикреплять файлы в этом канале. Уберите стикер, чтобы продолжить.
 plugin.guild = Гильдия
+plugin.server-joined = Вы присоединились {date}
 
 # Listen Along and the Spotify card
 listen.no-device = Активное устройство Spotify не найдено. Откройте Spotify и попробуйте снова.
@@ -1724,6 +1726,7 @@ plugin.dragify.reuse-existing-invites-about = Сначала использов�
 plugin.dragify.allow-chat-body-drop = Разрешить перетаскивание в чат
 plugin.dragify.allow-chat-body-drop-about = Принимать перетаскивание и в любом месте списка сообщений.
 plugin.duplicate-category = Позволяет дублировать категорию с теми же правами.
+plugin.edit-users = Настраивает, как пользователи выглядят в вашем клиенте Discord.
 plugin.equibop-stream-fixes = Пытается улучшить качество трансляций в Equibop, меняя кодировщик и ограничения Discord.
 plugin.equibop-stream-fixes.unlock-quality-options = Открыть параметры качества
 plugin.equibop-stream-fixes.unlock-quality-options-about = Открыть параметры качества трансляции независимо от Nitro
@@ -1954,6 +1957,8 @@ plugin.fix-youtube-embeds.block-ads = Блокировать рекламу
 plugin.fix-youtube-embeds.block-ads-about = Блокирует рекламу во вложениях YouTube и WatchTogether. Видео может загружаться несколько секунд из-за защиты YouTube
 plugin.fix-youtube-embeds.youtube-description = Описание YouTube
 plugin.fix-youtube-embeds.youtube-description-about = Добавляет описания к вложенным видео YouTube
+plugin.flatten-copy-server-info = Возвращает пункты подменю «Копировать информацию о сервере» в контекстное меню сервера.
+plugin.folder-notification-settings = Добавляет папкам параметры уведомлений, чтобы менять их сразу для всех серверов
 plugin.follow-voice-user = Следуйте за другом по голосовым каналам.
 plugin.follow-voice-user.only-when-in-voice = Только в голосовом канале
 plugin.follow-voice-user.only-when-in-voice-about = Следовать, только если вы в голосовом канале
@@ -2229,6 +2234,10 @@ plugin.limitless-screenshare.max-resolution = Макс. разрешение
 plugin.limitless-screenshare.max-resolution-about = Наибольшее разрешение на ползунке
 plugin.limitless-screenshare.round-resolution = Округлять разрешение
 plugin.limitless-screenshare.round-resolution-about = Округлять разрешение до ближайших 10p
+plugin.limit-middle-click-paste = Разные настройки клика средней кнопкой, например для вставки и открытия ссылок.
+plugin.limit-middle-click-paste.open-scope = Что не открывать
+plugin.limit-middle-click-paste.open-scope-about = Не даёт клику средней кнопкой открывать эти типы контента.
+plugin.limit-middle-click-paste.open-scope-option-1 = Ссылки и медиаконтент
 plugin.loading-quotes = Заменяет фразы при загрузке Discord
 plugin.loading-quotes.replace-events = Заменять в праздники
 plugin.loading-quotes.replace-events-about = Применять ли плагин во время праздников со своими фразами? (например, Хэллоуин)
@@ -2258,6 +2267,8 @@ plugin.member-count.member-list = В списке участников
 plugin.member-count.member-list-about = Показывать число участников в списке участников.
 plugin.member-count.voice-activity = Голосовая активность
 plugin.member-count.voice-activity-about = Показывать голосовую активность вместе с числом участников в списке.
+plugin.member-count.server-details = Сведения о сервере в подсказке
+plugin.member-count.server-details-about = Показывать в подсказке сервера, когда он создан, когда вы присоединились, его каналы, роли, бусты и язык.
 plugin.mention-avatars = Показывает аватары и значки ролей внутри упоминаний
 plugin.mention-avatars.show-at-symbol = Показывать символ @
 plugin.mention-avatars.show-at-symbol-about = Показывать ли символ @ в упоминаниях пользователей
@@ -2666,6 +2677,9 @@ plugin.open-in-app.itunes-about = Открывать ссылки Apple Music в
 plugin.open-in-app.vrcx = VRCX
 plugin.open-in-app.vrcx-about = Открывать ссылки VRChat в приложении VRCX
 plugin.open-in-app.telegram-about = Открывать ссылки Telegram в приложении Telegram
+plugin.open-in-mpv = Открывает видео из вложений и встроенные видео в mpv.
+plugin.open-in-mpv.open-on-click = Открывать по клику
+plugin.open-in-mpv.open-on-click-about = Открывать видео в mpv по клику. Удерживайте Alt, Shift, Ctrl или Meta, чтобы воспроизвести их в приложении.
 plugin.orbolay-bridge = Подключается к Orbolay, оверлею, который вы сами устанавливаете и запускаете, чтобы показывать звонок поверх игр.
 plugin.orbolay-bridge.port = Порт
 plugin.orbolay-bridge.port-about = Порт, который слушает Orbolay на этом компьютере.
@@ -4089,13 +4103,50 @@ plugin.more-user-tags.staff = Персонал
 plugin.more-user-tags.vc-mod = Мод голоса
 plugin.more-user-tags.chat-mod = Мод чата
 
+# FolderNotificationSettings: the rows of a server folder's menu, and what a choice did.
+plugin.folder-notification-settings.mute-folder = Заглушить папку
+plugin.folder-notification-settings.unmute-folder = Включить оповещения папки
+plugin.folder-notification-settings.folder-muted = Заглушено в папке {folder}: {count, plural, one {# сервер} few {# сервера} many {# серверов} other {# сервера}}
+plugin.folder-notification-settings.folder-unmuted = Оповещения включены в папке {folder}: {count, plural, one {# сервер} few {# сервера} many {# серверов} other {# сервера}}
+plugin.folder-notification-settings.folder-level = Параметры уведомлений изменены в папке {folder}: {count, plural, one {# сервер} few {# сервера} many {# серверов} other {# сервера}}
+plugin.folder-notification-settings.folder-suppression = Игнорирование упоминаний изменено в папке {folder}: {count, plural, one {# сервер} few {# сервера} many {# серверов} other {# сервера}}
+
+# EditUsers: its row in a person's menu and its dialog.
+plugin.edit-users.menu = Изменить пользователя
+plugin.edit-users.title = Изменить пользователя {name}
+plugin.edit-users.over-role = Заменять цвета ролей сервера
+plugin.edit-users.over-role-note = Использовать этот цвет, даже если у человека цветная роль.
+plugin.edit-users.hide-nicks = Скрывать никнеймы на серверах
+plugin.edit-users.prefer-nicks = Показывать никнеймы на серверах вместо этого имени
+plugin.edit-users.hide-avatars = Скрывать аватары для серверов
+plugin.edit-users.prefer-avatars = Показывать аватары для серверов вместо этого изображения
+plugin.edit-users.hide-banners = Скрывать баннеры для серверов
+plugin.edit-users.prefer-banners = Показывать баннеры для серверов вместо этого изображения
+plugin.edit-users.default-avatar = Использовать стандартный аватар Discord
+plugin.edit-users.default-avatar-note = Показывает стандартный аватар этого человека на всех серверах и в личных сообщениях.
+plugin.edit-users.avatar-url = URL аватара (необязательно)
+plugin.edit-users.banner-url = URL баннера (необязательно)
+plugin.edit-users.picture-here = Изображение с этого компьютера
+plugin.edit-users.tag = Тег в сообщениях
+plugin.edit-users.tag-none = Скрыть тег
+plugin.edit-users.saved = Изменения пользователя сохранены.
+plugin.edit-users.bad-url = URL изображений должны начинаться с http:// или https://.
+plugin.edit-users.bad-color = Цвет состоит из шести шестнадцатеричных цифр, например #5865F2.
+plugin.edit-users.bad-type = Выберите изображение PNG, JPEG, GIF или WebP.
+plugin.edit-users.bad-size = Размер изображений не должен превышать 10 МБ.
+plugin.edit-users.bad-file = Не удалось прочитать это изображение.
+
+# OpenInMpv: its menu row, its button over a video and what it says when mpv does not start.
+plugin.open-in-mpv.open = Открыть в mpv
+plugin.open-in-mpv.missing = mpv не найден. Он должен быть установлен и доступен через PATH.
+plugin.open-in-mpv.failed = Не удалось открыть mpv: {error}
+
 # Features a plugin of the same name brings to other clients, after "{name} is built into gravecord:".
 plugins.native-roles = профили всегда показывают все роли участника
 plugins.native-settings = настройки открываются сразу, ничего не загружая
 plugins.native-krisp = в gravecord нет модуля Krisp
 plugins.native-download = «Скачать» сохраняет файл прямо в папку загрузок
 plugins.native-crown = список участников показывает корону владельца на серверах любого размера
-plugins.native-middle-click = средняя кнопка ничего не вставляет и не открывает ссылки
 plugins.native-paste-link = ссылка, вставленная поверх выделенного текста, заменяет его
 plugins.native-middle-paste = средняя кнопка ничего не вставляет
 plugins.native-links = скопированные ссылки на сообщения всегда ведут на discord.com
