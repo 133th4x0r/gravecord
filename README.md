@@ -255,7 +255,7 @@ authors and to everyone who contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 343 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 343 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 2 are
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 

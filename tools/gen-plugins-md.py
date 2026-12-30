@@ -28,8 +28,8 @@ RENAMED = {
     'IloveSpam': 'ILoveSpam',
     'LimitMiddleClickPaste': 'MiddleClickTweaks',
 }
-# Plugins upstream added after the checkout of 2026-11-14 that are here.
-NEWER = ['EditUsers', 'FlattenCopyServerInfo', 'FolderNotificationSettings', 'OpenInMpv']
+# Plugins upstream added after the checkout of 2026-11-14 that are in the list.
+NEWER = ['BetterTimeMention', 'EditUsers', 'FlattenCopyServerInfo', 'FolderNotificationSettings', 'OpenInMpv']
 # Plugins removed upstream since the backup, with the commit that says why.
 REMOVED = {
     'BetterNotesBox': 'removed from Equicord (last seen in dbca8ef2); the private note box is the client\'s own here.',
