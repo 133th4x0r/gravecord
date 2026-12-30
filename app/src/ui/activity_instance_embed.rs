@@ -142,9 +142,7 @@ impl Root {
         if self.birthday.reported == Reported::Set(false) && age_gated() {
             return Some("4WuFRE");
         }
-        let Some(guild) = guild else {
-            return None;
-        };
+        let guild = guild?;
         let Some((_, known)) = self.stores.guild_channel(channel) else {
             return Some("Etp6uI");
         };
@@ -537,9 +535,12 @@ mod card_tests {
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let message = self.message.clone();
-            let card = self
-                .root
-                .update(cx, |root, cx| root.activity_instance_embed(&message, cx));
+            let card = self.root.update(cx, |root, cx| {
+                let card = root.activity_instance_embed(&message, cx);
+                // As the main window does: a picture nobody asks for has the card drawn again without end.
+                root.flush_image_demands(cx);
+                card
+            });
             div().size_full().children(card)
         }
     }
@@ -628,7 +629,7 @@ mod card_tests {
             message,
         };
         let window = cx.add_window(|_, _| shown);
-        let mut inside = VisualTestContext::from_window(window.into(), cx);
+        let inside = VisualTestContext::from_window(window.into(), cx);
         inside.run_until_parked();
         Box::leak(Box::new(inside))
     }

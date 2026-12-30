@@ -356,7 +356,7 @@ schedule-bar | click 411 682; wait 200; click 485 596; wait 200; click 640 520
 voice-invite-suggestions [open]
 
 = messages | window size 1280 720; go guild 1568692564637524109 1568692565136375900 | go guild 1568692564637524109 1568692565136375900; wait 300
-messages [calls|history|system|system2|starter|command|reactions|stickers|emoji|alt|avatar|command-feedback|components|components-v2] | messages demo $
+messages [calls|history|system|system2|starter|command|reactions|stickers|emoji|alt|avatar|command-feedback|components|components-v2|activities|activities-refused] | messages demo $
 content-demo [roles|code|reactions|join|emoji|links|commands|invite-roles|deeplinks|reply|header|threads|files|embeds|spotify|events|event-list|event-detail|event-detail-missing] | content demo $
 activity-invite [spotify|stream|game|expired|age-restricted|modal-private|modal-search]
 poll [radio|closed|multi] | poll demo $

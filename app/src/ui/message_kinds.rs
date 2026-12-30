@@ -1109,6 +1109,9 @@ impl Root {
                 let me = self.stores.current_user.as_ref().map_or(0, |user| user.id);
                 let session = self.stores.session_id.clone().unwrap_or_default();
                 let guild = self.guild;
+                // Nothing is asked of the server: its refusal would end this session's own activity.
+                let (nowhere, _) = crate::net::request_channel();
+                let requests = std::mem::replace(&mut self.requests, nowhere);
                 let mut launched = |app: u64, name: &str, users: &[u64], activity: serde_json::Value| {
                     push(
                         20,
@@ -1124,6 +1127,7 @@ impl Root {
                             "interaction_metadata": {"id": "8", "type": 2, "command_type": 4},
                         }),
                     );
+                    self.activities.names.insert(app.to_string(), name.to_owned());
                     let people: Vec<_> = users
                         .iter()
                         .map(|user| json!({"user_id": user.to_string(), "session_id": session}))
@@ -1168,6 +1172,7 @@ impl Root {
                     }),
                 );
                 launched(8807, "Quiet Quiz", &[me], json!(null));
+                self.requests = requests;
                 self.activities.text_stage_minimized = true;
                 if let Some(guild) = guild.filter(|_| *set == "activities-refused") {
                     self.stores.afk_channels.insert(guild, channel);
