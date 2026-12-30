@@ -168,9 +168,9 @@ fn action_item(description: &'static str, actions: &[Action]) -> Item {
 
 /// The sections in the order of `B` (Messages, Navigation, Voice and Video, Chat, Miscellaneous) with the entries
 /// of each in the order of `eN`. `DND` is not in `B`, so the drag-and-drop shortcuts are not listed.
-pub(in crate::ui) fn sections() -> Vec<Section> {
+pub(in crate::ui) fn sections() -> [Section; 5] {
     use Action as A;
-    vec![
+    [
         Section {
             title: dc_intl::tr("Messages"),
             note: Some(dc_intl::tr("These shortcuts work when focused on a message.")),
@@ -806,7 +806,6 @@ mod tests {
     #[test]
     fn the_sections_match_the_official_dump() {
         let all = sections();
-        assert_eq!(all.len(), 5);
         assert_eq!(
             rendered(&all[0]),
             expect(&[
