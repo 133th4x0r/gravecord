@@ -327,7 +327,7 @@ fn default_path() -> String {
 /// `getLabelFromPath`: "Main" for the default location, else the folder's name.
 fn label_from_path(path: &str) -> String {
     if path == default_path() {
-        return dc_intl::tr("Main").to_string();
+        return dc_intl::t("VdDrjm").to_string();
     }
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])

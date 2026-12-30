@@ -2071,7 +2071,7 @@ pub fn collected_copy(product: &Product, consumed: bool) -> Collected {
         buttons.push((dc_intl::tr("Use Now"), true, CollectedAction::UseNow));
     }
     Collected {
-        title: dc_intl::tr("You did it! Put it on!").to_owned(),
+        title: dc_intl::t("IMffmm").to_owned(),
         subtitle: dc_intl::msg!("4kp0AB", itemName = name),
         buttons,
     }

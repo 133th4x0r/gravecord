@@ -371,7 +371,7 @@ fn heading(title: &'static str) -> Div {
 
 fn effect_name(effect: u32) -> &'static str {
     match effect {
-        1 => dc_intl::tr("Solid"),
+        1 => dc_intl::t("8Qyahn"),
         2 => dc_intl::tr("Gradient"),
         3 => dc_intl::tr("Neon"),
         4 => dc_intl::tr("Toon"),

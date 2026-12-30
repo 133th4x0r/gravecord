@@ -493,7 +493,7 @@ impl Root {
                                     })
                                     .when(app.promoted, |row| {
                                         row.child(
-                                            text(12., 16., 500., "--text-muted").child(dc_intl::tr("Promoted")),
+                                            text(12., 16., 500., "--text-muted").child(dc_intl::t("/eVltv")),
                                         )
                                     }),
                             )
