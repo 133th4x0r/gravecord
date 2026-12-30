@@ -1295,16 +1295,16 @@ impl Root {
     fn automod_editor(
         &mut self,
         field: Field,
-        placeholder: &str,
+        placeholder: &'static str,
         text: &str,
         style: EditorStyle,
         cx: &mut Context<Self>,
     ) -> (Entity<Editor>, Subscription) {
-        let placeholder = placeholder.to_owned();
         let multiline = matches!(field, Field::Keywords | Field::Allow | Field::Message);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(placeholder);
+            // Read at each paint: the fields stay open while the language changes.
+            editor.set_placeholder_message(placeholder);
             editor.set_text(text);
             if multiline {
                 editor.set_enter_inserts_newline(true);
@@ -1717,7 +1717,7 @@ impl Root {
         let mut events = Vec::new();
         let (name, subscription) = self.automod_editor(
             Field::Name,
-            dc_intl::tr("Enter a rule name"),
+            "Enter a rule name",
             &rule.name,
             field_style(16., 20.),
             cx,
@@ -1727,7 +1727,7 @@ impl Root {
             |this: &mut Self, field: Field, words: Vec<String>, cx: &mut Context<Self>| {
                 let (editor, subscription) = this.automod_editor(
                     field,
-                    dc_intl::tr("Enter 1 or more words or phrases"),
+                    "Enter 1 or more words or phrases",
                     &join_words(&words),
                     field_style(16., 20.),
                     cx,
@@ -1761,9 +1761,9 @@ impl Root {
             editor
         });
         let placeholder = if rule.trigger_type == USER_PROFILE {
-            dc_intl::tr("Enter roles...")
+            "Enter roles..."
         } else {
-            dc_intl::tr("Search channels or roles")
+            "Search channels or roles"
         };
         let (query, subscription) =
             self.automod_editor(Field::Query, placeholder, "", field_style(16., 20.), cx);
@@ -1996,7 +1996,7 @@ impl Root {
                     .to_owned();
                 let (editor, events) = self.automod_editor(
                     Field::Message,
-                    dc_intl::tr("Enter your custom message"),
+                    "Enter your custom message",
                     &text,
                     field_style(16., 21.),
                     cx,

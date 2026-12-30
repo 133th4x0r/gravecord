@@ -53,7 +53,6 @@ ui/running_games.rs	IGDB
 ui/rail_folder_menu.rs	Change Icon
 # The sample server of the page, which the user's own servers stand for.
 ui/settings/pages.rs	1 member
-ui/settings/pages.rs	Control how your game and app activity is shared—what's visible and who sees it. You're sharing activity with gravecord fixture and 1 other server.
 # Names the server gives the tiers of the Gifting Badge.
 ui/settings/gift_inventory_page.rs	Icon
 ui/settings/gift_inventory_page.rs	Hero

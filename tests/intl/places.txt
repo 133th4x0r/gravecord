@@ -13,6 +13,7 @@
 translates tr
 translates set_placeholder_message
 translates .set_placeholder_message
+translates .automod_editor#1
 translates parts::parts
 translates parts::linked
 translates text_with_link
@@ -204,6 +205,7 @@ drawn ui/server_automod.rs const EXEMPT_HINT
 drawn ui/server_automod.rs const KEYWORD_ERRORS
 drawn ui/server_automod.rs const KEYWORD_HINT
 drawn ui/server_automod.rs const REGEX_ERRORS
+drawn ui/server_automod.rs let placeholder
 drawn send_policy.rs fn explicit_media_notice
 drawn ui/server_boost.rs const ANIMATED_BANNER_PERKS
 drawn ui/server_boost.rs const BANNER_PERKS

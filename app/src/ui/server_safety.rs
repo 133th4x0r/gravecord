@@ -613,7 +613,7 @@ impl Root {
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-default"))
-                                    .child("Receive notifications for DM or join activity that exceeds usual numbers for your server. Each notification will contain information about the activity, including time period and approximate number of affected accounts."),
+                                    .child(dc_intl::t("Mg843t")),
                             )
                             .when(selected.is_none(), |this| {
                                 this.child(
