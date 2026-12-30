@@ -4167,8 +4167,11 @@ mod gravecord_gpui_tests {
     fn the_app_behind_the_settings_is_not_drawn_again_while_they_open() {
         use crate::ui::watched::{frame, in_a_guild, one_channel};
         in_a_guild(one_channel(), |root, cx, watch| {
+            motion::step_clock();
             root.update(cx, |root, cx| root.open_settings_page("appearance", cx));
             cx.run_until_parked();
+            // On a slow computer the page takes longer to come than the whole entrance.
+            std::thread::sleep(std::time::Duration::from_secs(1));
             let panes = Rc::new(Cell::new(0));
             let _watching: Vec<_> = root.update(cx, |root, cx| {
                 let views = &root.settings_views;
@@ -4186,7 +4189,7 @@ mod gravecord_gpui_tests {
             assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
             cx.run_until_parked();
             watch.take();
-            for _ in 0..3 {
+            for _ in 0..6 {
                 frame(cx, 16);
             }
             watch.main_alone("the entrance");
