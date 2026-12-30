@@ -39,6 +39,8 @@ mod memory_pressure;
 mod mp4_info;
 mod net;
 mod notifications;
+#[cfg(windows)]
+mod own_threads;
 mod palette;
 mod parity;
 #[cfg(feature = "capture")]
