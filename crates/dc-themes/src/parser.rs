@@ -17,6 +17,7 @@ use crate::layout::{
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 fn default_true() -> bool {
@@ -176,6 +177,8 @@ pub struct ResolvedTheme {
     pub loader: Option<ThemeLoader>,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
+    /// The other pictures the theme gives Discord's emoji.
+    pub emoji: std::sync::Arc<crate::EmojiRules>,
     /// Diagnostic counts & warnings for the user.
     pub diagnostics: ThemeDiagnostics,
 }
@@ -324,6 +327,7 @@ struct CollectState {
     containers: Vec<ContainerBlock>,
     /// The `background-position` steps of each `@keyframes`, as shares of the way through and of the free space.
     keyframes: HashMap<String, Vec<(f32, f32)>>,
+    emoji: crate::emoji::Collector,
     order_seq: usize,
     /// How many `@media`, `@supports`, `@layer` and `@container` blocks enclose the rules being read.
     depth: usize,
@@ -503,6 +507,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
 
     ResolvedTheme {
         home_fill: layout.and_then(|_| home_fill(&resolved_vars)),
+        emoji: std::sync::Arc::new(state.emoji.finish()),
         tokens,
         vars: resolved_vars,
         ui_font,
@@ -664,6 +669,35 @@ fn parse_rule_list(
                     continue;
                 }
                 state.total_rules += 1;
+                // The text before the block holds the comments written above it as well.
+                let bare = if selector.contains("/*") {
+                    Cow::Owned(strip_css_comments(&selector))
+                } else {
+                    Cow::Borrowed(selector.as_str())
+                };
+                let emoji = crate::emoji::Collector::names_emoji(&bare);
+                if emoji || crate::emoji::Collector::names_button(&bare) {
+                    state.matched_rules += 1;
+                    let _ = parser.parse_nested_block(|nested| {
+                        let decls = parse_declaration_block(nested);
+                        // An element shows `content` in place of what it holds and of its background.
+                        let picture = ["content", "background-image", "background"].iter().find_map(|wanted| {
+                            let (_, value, important) = decls.iter().rev().find(|(name, ..)| name == wanted)?;
+                            let url = extract_css_url(value).filter(|url| url.starts_with("https://"))?;
+                            Some((url, *important))
+                        });
+                        // A `@container` block may not hold, which is known only once every sheet is read.
+                        if let Some((url, important)) = picture.filter(|_| active_container.is_none()) {
+                            if emoji {
+                                state.emoji.emoji(&bare, &url, important);
+                            } else {
+                                state.emoji.button(&url, important);
+                            }
+                        }
+                        Ok::<_, cssparser::ParseError<'_, ()>>(())
+                    });
+                    continue;
+                }
                 let scope = match_selector_scope(&selector, base_theme);
                 // A list such as `.appMount_gEkNtR, .chatContent_z_gUBg { … }` styles the panels it names too.
                 let panels = match_panel_selectors(&selector, base_theme);

@@ -748,6 +748,7 @@ fn run() -> Result<()> {
     let restore_requests = instance
         .as_mut()
         .and_then(instance::Instance::take_requests);
+    ui::emoji_sets::load();
     // Start checking cached core font paths immediately so filesystem stat overlaps with startup and GPUI init.
     let font_read_task = std::thread::Builder::new()
         .name("fonts-read".to_owned())

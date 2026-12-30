@@ -137,8 +137,8 @@ impl Item {
             Item::Unicode(index) => {
                 let base = &EMOJIS[usize::from(*index)];
                 let emoji = toned(base, tone);
-                // Tone variants live on the diversity sheet with their base.
-                match emoji.sprite {
+                // Tone variants live on the diversity sheet with their base. An emoji of another set has no sheet.
+                match sheet_cell(emoji) {
                     Some(sprite) if base.has_diversity => format!("dsprite:{sprite}"),
                     Some(sprite) => format!("sprite:{sprite}"),
                     None => format!("emoji:{}", emoji.surrogates),
@@ -158,6 +158,13 @@ impl Item {
             _ => None,
         }
     }
+}
+
+/// The cell of Discord's sheets `emoji` is drawn from, `None` when it has none or another picture (`emoji_sets`).
+fn sheet_cell(emoji: &dc_tokens::emoji_data::Emoji) -> Option<u16> {
+    emoji
+        .sprite
+        .filter(|_| !super::emoji_sets::replaces(emoji.surrogates))
 }
 
 /// `diversitySurrogate`: an emoji with skin tones shows the chosen one's variant.
@@ -212,7 +219,7 @@ const CELL_LOOKAHEAD_BEFORE: usize = 1;
 const CELL_LOOKAHEAD_AFTER: usize = 2;
 const DEFAULT_LIST_VIEWPORT_HEIGHT: f32 = 460.;
 
-fn is_emoji_cell_key(key: &str) -> bool {
+pub(super) fn is_emoji_cell_key(key: &str) -> bool {
     key.starts_with("sprite:") || key.starts_with("dsprite:")
 }
 
@@ -364,7 +371,7 @@ impl Root {
         }
         if let Some(clap) = dc_tokens::emoji_by_name("clap") {
             let clap = toned(clap, tone);
-            if let Some(sprite) = clap.sprite {
+            if let Some(sprite) = sheet_cell(clap) {
                 candidates.push(format!("dsprite:{sprite}"));
             } else if !self
                 .images
@@ -2967,7 +2974,7 @@ impl Root {
                 // The bare clap is a diversity sheet cell; its tones load as files (`emoji:` keys).
                 let tone_image = |tone: u8| {
                     let emoji = clap.map(|emoji| toned(emoji, tone))?;
-                    match emoji.sprite {
+                    match sheet_cell(emoji) {
                         Some(sprite) => self.images.get(&format!("dsprite:{sprite}")).cloned(),
                         None => self
                             .images
@@ -2988,7 +2995,10 @@ impl Root {
                         window.blur(cx);
                         this.skin_menu = !this.skin_menu;
                         if let Some(clap) = dc_tokens::emoji_by_name("clap") {
-                            for tone in 1..=5u8 {
+                            for tone in 0..=5u8 {
+                                if sheet_cell(toned(clap, tone)).is_some() {
+                                    continue;
+                                }
                                 let surrogates = toned(clap, tone).surrogates;
                                 if let Some(file) = dc_tokens::emoji_file(surrogates) {
                                     this.request_image(
@@ -3640,6 +3650,22 @@ impl Root {
 mod tests {
     use super::{EMOJIS, favorite_key, resolve_tone, tone_surrogate, unicode_matches};
     use crate::ui::emoji_popout::Kind;
+
+    /// An emoji with another picture leaves the cells of Discord's sheets, its skin tones too, and comes back to them.
+    #[test]
+    fn an_emoji_of_another_set_is_no_cell_of_the_sheets() {
+        use super::Item;
+        use super::super::emoji_sets::tests::Shown;
+        let clap = EMOJIS.iter().position(|emoji| emoji.names[0] == "clap").unwrap();
+        let clap = Item::Unicode(clap as u16);
+        assert!(clap.image_key(0).starts_with("dsprite:"));
+        {
+            let _shown = Shown::new("apple");
+            assert_eq!(clap.image_key(0), "emoji:\u{1f44f}");
+            assert_eq!(clap.image_key(1), "emoji:\u{1f44f}\u{1f3fb}");
+        }
+        assert!(clap.image_key(0).starts_with("dsprite:"));
+    }
 
     #[test]
     fn a_cached_poster_does_not_replace_animated_picker_cells() {

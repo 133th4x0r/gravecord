@@ -23,6 +23,7 @@ mod connections;
 mod content_filters;
 mod controls;
 mod custom_theme;
+mod emoji_style;
 pub(in crate::ui) mod footer;
 pub(in crate::ui) mod gear_menu;
 pub(in crate::ui) mod gift_inventory_page;
@@ -2345,7 +2346,8 @@ impl Root {
         let kept = |entry: &&Entry| {
             (entry.page != Page::Clips || self.clips_listed())
                 && (search::page_matches(entry.page, entry.label, &query)
-                    || (typing && typing_indicator::matches(entry.page, &query)))
+                    || (typing && typing_indicator::matches(entry.page, &query))
+                    || emoji_style::matches(entry.page, &query))
         };
         let visible: Vec<_> = sections()
             .filter(|(label, entries)| {

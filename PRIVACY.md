@@ -50,6 +50,7 @@ code of this repository. If you find something this page does not mention, pleas
 | Activities (`*.discordsays.com`) | Only when you launch an Activity | The Activity loads in a web view |
 | Cloudflare (`1.1.1.1`) and Google (`8.8.8.8`) DNS-over-HTTPS | Only after your system's DNS fails to reach Discord, for the rest of that session | The names of Discord's hosts to look up, without any Discord identity. They also see your IP address. |
 | BetterDiscord's theme store (`api.betterdiscord.app`) | Only when you open the Store tab in Themes settings or press Load BetterDiscord Store | A plain request for the theme list |
+| jsDelivr (`cdn.jsdelivr.net`) | Only after you choose an emoji style other than Discord's, or scroll to the list of styles in Appearance settings | Picture requests for the emoji on screen, each kept on disk afterwards. The address names the emoji. |
 | Hosts named by your themes | Only for themes you install or add as online links | Plain requests for the CSS, fonts and pictures the theme points to |
 
 **How these requests reach other sites:**

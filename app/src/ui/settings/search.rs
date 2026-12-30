@@ -103,6 +103,9 @@ fn terms_of(key: &str) -> &'static [&'static str] {
     if let Some(terms) = super::typing_indicator::search_terms(key) {
         return terms;
     }
+    if let Some(terms) = super::emoji_style::search_terms(key) {
+        return terms;
+    }
     if key == crate::ui::game_time::SETTING {
         return crate::ui::game_time::TERMS;
     }

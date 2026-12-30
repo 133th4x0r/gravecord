@@ -58,6 +58,9 @@ gravecord.memory = Memory in use
 gravecord.memory-about = What gravecord is using right now.
 gravecord.server = Gravecord server
 gravecord.server-about = Nightly posts, help and suggestions.
+emoji-style.title = Emoji Style
+emoji-style.about = Changes how emoji look on this computer only. Your messages still send the plain emoji, so other people see their own style.
+emoji-style.theme = Your theme brings its own emoji. They are shown in place of the style chosen here.
 # "Open" as what a button does; the official text of the same word is an adjective in some languages.
 gravecord.open = Open
 
