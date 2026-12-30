@@ -3655,7 +3655,14 @@ impl Root {
                 disabled,
             )
             .child(icon("ob_arrow_right", 16., tint))
-            .min_w(px(if configured { 72.8 } else { 70.1 }))
+            .map(|this| {
+                let width = px(if configured { 72.8 } else { 70.1 });
+                if dc_intl::locale() == dc_intl::DEFAULT_LOCALE {
+                    this.w(width)
+                } else {
+                    this.min_w(width)
+                }
+            })
             .when(!disabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| {
                     this.onboarding_step_button(false, window, cx);
