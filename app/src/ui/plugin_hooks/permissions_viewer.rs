@@ -5,7 +5,7 @@
 //! server), on the right each permission they allow or deny with its title and an info icon whose tooltip is its
 //! description (`getGuildPermissionSpecMap`). A right click on a role offers BetterRoleContext's rows and Copy Role
 //! ID, on a member Copy User ID. A member's role list in their profile popout ends with a 24px shield button whose
-//! popout (500 wide, below it) lists the permissions their roles grant, each a role pill whose tooltip names the role
+//! popout (500 wide, below it or as far up as it has to go to stay in the window, its list scrolling) lists the permissions their roles grant, each a role pill whose tooltip names the role
 //! that grants it ("Granted By"), with the sort order switch and Role Details (the dialog for the member).
 //! Not part of the pinned client.
 //!
@@ -292,6 +292,63 @@ thread_local! {
     /// The popout's pill under the pointer ("Granted By" shows over it) and where each pill is.
     static HOVERED: RefCell<Option<usize>> = const { RefCell::new(None) };
     static PILLS: RefCell<Vec<gpui::Bounds<gpui::Pixels>>> = const { RefCell::new(Vec::new()) };
+    /// The popout's list, from its top in each popout.
+    static LIST: RefCell<gpui::ScrollHandle> = RefCell::new(gpui::ScrollHandle::new());
+}
+
+/// The popout at `at`, moved up as far as it needs to stay in a window of `height`. One that is still taller scrolls
+/// its pills under the header.
+fn popout_frame(
+    card: impl IntoElement + ParentElement + Styled,
+    header: impl IntoElement,
+    pills: Vec<AnyElement>,
+    granted_by: Option<AnyElement>,
+    at: gpui::Point<gpui::Pixels>,
+    height: gpui::Pixels,
+) -> gpui::Anchored {
+    const MARGIN: f32 = 8.;
+    let list = LIST.with(|list| list.borrow().clone());
+    gpui::anchored()
+        .position(at)
+        .snap_to_window_with_margin(px(MARGIN))
+        .child(
+            card.max_h((height - px(MARGIN * 2.)).max(px(120.)))
+                .flex()
+                .flex_col()
+                .child(div().flex_none().child(header))
+                .child(
+                    div()
+                        .relative()
+                        .min_h(px(0.))
+                        .mr(px(-12.))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("permissions-viewer-list")
+                                .min_h(px(0.))
+                                .pr(px(12.))
+                                .overflow_y_scroll()
+                                .track_scroll(&list)
+                                .child(div().flex().flex_wrap().gap(px(4.)).children(pills)),
+                        )
+                        .child(super::super::scrollbar::vertical(
+                            list,
+                            super::super::scrollbar::Metrics {
+                                gutter: 12.,
+                                thumb_width: 4.,
+                                right_inset: 4.,
+                                end_inset: 0.,
+                                radius: 2.,
+                                min_thumb: 32.,
+                                token: "--scrollbar-thin-thumb",
+                            },
+                            false,
+                            None,
+                        )),
+                )
+                .children(granted_by),
+        )
 }
 
 /// Whether the plugin is on.
@@ -884,6 +941,7 @@ impl Root {
     pub(in crate::ui) fn permissions_viewer_popout_close(&mut self) {
         POPOUT.with(|popout| popout.borrow_mut().take());
         HOVERED.with(|hovered| hovered.borrow_mut().take());
+        LIST.with(|list| list.take());
     }
 
     /// `FakeRole`: a role pill (the dot in the role's colour, the text in `text-xs/medium`).
@@ -1070,12 +1128,7 @@ impl Root {
                     .into_any_element()
             })
             .collect();
-        let card = div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .id("permissions-viewer-popout");
+        let card = div().w(px(width)).id("permissions-viewer-popout");
         // A press outside closes it while it is the top layer, as the role picker's does.
         let card = super::super::keyboard::outside(
             card,
@@ -1083,7 +1136,7 @@ impl Root {
             cx,
         );
         Some(
-            gpui::deferred(
+            gpui::deferred(popout_frame(
                 card.occlude()
                     .p(px(16.))
                     .rounded(px(8.))
@@ -1096,8 +1149,7 @@ impl Root {
                         blur_radius: px(24.),
                         spread_radius: px(0.),
                         inset: false,
-                    }])
-                    .child(
+                    }]),
                         div()
                             .flex()
                             .justify_between()
@@ -1143,10 +1195,11 @@ impl Root {
                                         cx,
                                     )),
                             ),
-                    )
-                    .child(div().flex().flex_wrap().gap(px(4.)).children(pill_elements))
-                    .children(granted_by),
-            )
+                pill_elements,
+                granted_by,
+                gpui::point(px(left), px(top)),
+                viewport.height,
+            ))
             .with_priority(3)
             .into_any_element(),
         )
@@ -1234,5 +1287,53 @@ mod tests {
                 ("View Channels", "@everyone")
             ]
         );
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::{Render, TestAppContext, VisualTestContext, Window, point, size};
+
+    struct Popped(usize);
+
+    impl Render for Popped {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pills = (0..self.0)
+                .map(|_| div().w(px(230.)).h(px(24.)).into_any_element())
+                .collect();
+            let card = div().w(px(500.)).p(px(16.)).debug_selector(|| "popout".into());
+            let at = point(px(20.), px(300.));
+            div().size_full().child(gpui::deferred(popout_frame(
+                card,
+                div().h(px(32.)),
+                pills,
+                None,
+                at,
+                window.viewport_size().height,
+            )))
+        }
+    }
+
+    /// The popout's top and bottom in a window 500 high, and how far its list scrolls.
+    fn placed(cx: &mut TestAppContext, pills: usize) -> (f32, f32, f32) {
+        LIST.with(|list| list.take());
+        let window = cx.open_window(size(px(600.), px(500.)), |_, _| Popped(pills));
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let popout = cx.debug_bounds("popout").unwrap();
+        let hidden = LIST.with(|list| list.borrow().max_offset().y);
+        (popout.top().into(), popout.bottom().into(), hidden.into())
+    }
+
+    #[gpui::test]
+    fn a_long_popout_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
+        // Two pills in a row, 28 for each row.
+        assert_eq!(placed(cx, 4), (300., 300. + 32. + 32. + 52., 0.));
+        let (top, bottom, hidden) = placed(cx, 20);
+        assert_eq!((top, bottom, hidden), (492. - 340., 492., 0.));
+        let (top, bottom, hidden) = placed(cx, 60);
+        assert_eq!((top, bottom), (8., 492.));
+        assert_eq!(hidden, 64. + 30. * 28. - 4. - 484.);
     }
 }
