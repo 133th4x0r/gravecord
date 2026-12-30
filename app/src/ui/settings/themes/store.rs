@@ -23,12 +23,19 @@ impl Filter {
             Self::Transparent => "Transparent",
         }
     }
+    /// The tag of the catalog's themes, the same in every language.
+    fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Dark => Some("dark"),
+            Self::Light => Some("light"),
+            Self::Transparent => Some("transparent"),
+        }
+    }
     fn matches(self, entry: &StoreEntry, query: &str) -> bool {
-        if self != Self::All
-            && !entry
-                .tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(self.label()))
+        if self
+            .tag()
+            .is_some_and(|tag| !entry.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
         {
             return false;
         }
@@ -556,5 +563,35 @@ mod tests {
         assert!(find(Filter::All, "refact0r") > 2);
         assert!(find(Filter::Dark, "pastel") > 0);
         assert_eq!(find(Filter::All, "no-such-theme"), 0);
+    }
+
+    /// The tags of the catalog are English, the names of the filters are not. The language is the whole process's,
+    /// so the check runs in one of its own.
+    #[test]
+    fn a_filter_finds_its_themes_in_another_language() {
+        const CHILD: &str = "GRAVECORD_TEST_THEME_FILTER_LANGUAGE";
+        const NAME: &str = "a_filter_finds_its_themes_in_another_language";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let messages = dc_intl::keys_of("Dark")
+            .map(|key| format!("\"{key}\":[\"Tamsus\"]"))
+            .collect::<Vec<_>>()
+            .join(",");
+        dc_intl::install("lt", &[&format!("{{{messages}}}")]).unwrap();
+        dc_intl::set_locale("lt");
+        assert_eq!(Filter::Dark.label(), "Tamsus");
+        let catalog = themes::curated_store_entries();
+        let found = |filter: Filter| catalog.iter().filter(|entry| filter.matches(entry, "")).count();
+        assert!(found(Filter::Dark) > 0);
+        assert!(found(Filter::Light) > 0);
     }
 }
