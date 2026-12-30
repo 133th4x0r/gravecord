@@ -2950,7 +2950,7 @@ impl LoginView {
                                             } else {
                                                 "captcha-action-1"
                                             },
-                                            *label,
+                                            label,
                                             *kind,
                                         )
                                     },
