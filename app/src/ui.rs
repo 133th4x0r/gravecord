@@ -5982,6 +5982,7 @@ impl Root {
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
                     self.app_widget_record_answered(&app);
+                    self.name_activities();
                     self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;

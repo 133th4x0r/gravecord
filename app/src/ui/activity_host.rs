@@ -292,18 +292,21 @@ pub(super) fn activity_stage_box(width: f32, height: f32, strip: bool, fills: bo
 }
 
 impl Root {
-    /// The name of the activity this session has open.
+    /// The name of the activity this session has open, "Activity" while it is not known.
     pub(super) fn running_activity_name(&self) -> Option<String> {
         let running = self.activities.running.as_ref()?;
         Some(if running.name.is_empty() {
-            self.activities
-                .names
-                .get(&running.application_id)
-                .cloned()
+            self.activity_name(&running.application_id)
                 .unwrap_or_else(|| dc_intl::tr("Activity").to_owned())
         } else {
             running.name.clone()
         })
+    }
+
+    /// The open activity's application and its name.
+    fn running_application(&self) -> Option<(String, String)> {
+        let running = self.activities.running.as_ref()?;
+        Some((running.application_id.clone(), self.running_activity_name()?))
     }
 
     /// Whether the activity this session has open runs in `channel` and is the selected participant of its call.
@@ -379,11 +382,7 @@ impl Root {
         }
         let running = self.activities.running.as_ref()?;
         let app = running.application_id.clone();
-        let name = if running.name.is_empty() {
-            self.activities.names.get(&app).cloned().unwrap_or_default()
-        } else {
-            running.name.clone()
-        };
+        let name = self.running_activity_name().unwrap_or_default();
         let picture = self.images.get(&format!("shelf-icon:{app}")).cloned();
         let elapsed = elapsed_text(running.started.elapsed().as_secs());
         let invite_app = app.clone();
@@ -853,20 +852,15 @@ impl Root {
     }
 
     fn activity_pip_title(&self, running: &super::activity_launch::Running) -> String {
-        let app = Some(running.name.as_str())
+        let app = Some(running.name.clone())
             .filter(|name| !name.is_empty())
-            .or_else(|| {
-                self.activities
-                    .names
-                    .get(&running.application_id)
-                    .map(String::as_str)
-            });
+            .or_else(|| self.activity_name(&running.application_id));
         let channel = self
             .stores
             .guild(running.guild)
             .and_then(|g| g.channels.iter().find(|c| c.id == running.channel))
             .map(|c| c.name.as_str());
-        match pip_activity_title(app, channel) {
+        match pip_activity_title(app.as_deref(), channel) {
             "" => dc_intl::tr("Activity").to_owned(),
             title => title.to_owned(),
         }
@@ -1110,7 +1104,7 @@ impl Root {
 
         Some(sdk::Context {
             application_id: running.application_id.clone(),
-            application_name: running.name.clone(),
+            application_name: self.running_activity_name().unwrap_or_default(),
             party_privacy: crate::rpc::party_privacy(),
             bot_member: bot_membership(
                 guild_id,
@@ -1671,10 +1665,7 @@ impl Root {
                 link_id,
             } => {
                 let (app_id, app_name) = self
-                    .activities
-                    .running
-                    .as_ref()
-                    .map(|r| (r.application_id.clone(), r.name.clone()))
+                    .running_application()
                     .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let me = self.stores.current_user.as_ref().map(|u| u.id.to_string());
                 let share_url = super::forward::build_activity_share_url(
@@ -1708,10 +1699,7 @@ impl Root {
             }
             Ask::ShareContent { nonce, args } => {
                 let (app_id, app_name) = self
-                    .activities
-                    .running
-                    .as_ref()
-                    .map(|r| (r.application_id.clone(), r.name.clone()))
+                    .running_application()
                     .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let me = self.stores.current_user.as_ref().map(|u| u.id.to_string());
                 let custom_id = args["custom_id"].as_str();
@@ -1786,10 +1774,7 @@ impl Root {
             }
             Ask::ShareMoment { nonce, media_url } => {
                 let (app_id, app_name) = self
-                    .activities
-                    .running
-                    .as_ref()
-                    .map(|r| (r.application_id.clone(), r.name.clone()))
+                    .running_application()
                     .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 self.open_share_moment(
                     super::forward::ShareMoment {
@@ -1835,10 +1820,7 @@ impl Root {
             }
             Ask::OpenInviteDialog { nonce } => {
                 let (app_id, app_name) = self
-                    .activities
-                    .running
-                    .as_ref()
-                    .map(|r| (r.application_id.clone(), r.name.clone()))
+                    .running_application()
                     .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let is_private = self
                     .stores
@@ -2304,15 +2286,7 @@ impl Root {
             return None;
         }
         let app_id = running.application_id.clone();
-        let app_name = if running.name.is_empty() {
-            self.activities
-                .names
-                .get(&app_id)
-                .cloned()
-                .unwrap_or_else(|| dc_intl::tr("Activity").to_owned())
-        } else {
-            running.name.clone()
-        };
+        let app_name = self.running_activity_name().unwrap_or_default();
         let now_ms = chrono::Utc::now().timestamp_millis();
         // Module 131862: the header follows `jm(quests, applicationId, true)[0]` and reads `O9(quest, true)`.
         let store = &self.quests.store;
@@ -2547,15 +2521,7 @@ impl Root {
         {
             return None;
         }
-        let app_name = if running.name.is_empty() {
-            self.activities
-                .names
-                .get(&running.application_id)
-                .cloned()
-                .unwrap_or_else(|| dc_intl::tr("Activity").to_owned())
-        } else {
-            running.name.clone()
-        };
+        let app_name = self.running_activity_name().unwrap_or_default();
         self.activities.stage_seen = true;
         let stage_inner: AnyElement = if running.page().is_some() {
             self.activity_page_box()
