@@ -1067,6 +1067,8 @@ fn badge(text: impl IntoElement) -> impl IntoElement {
         .line_height(px(16.))
         .font_weight(FontWeight(600.))
         .text_color(color("--badge-primary-text"))
+        // One word on a tile narrower than it: it goes on past the edge instead of breaking.
+        .whitespace_nowrap()
         .child(text)
 }
 
@@ -1083,13 +1085,38 @@ fn tile(icon_name: &str, background: &str, tint: &str) -> impl IntoElement {
 }
 
 /// `heading-xl/medium` with its note 4px under it, 20px of space, then a 1px spacer before the rows. `beta` puts the
-/// BETA pill after the title.
+/// BETA pill after the title. The buttons of `useHeaderDecoration` stand 24px after the text and centred on it (`eN` of
+/// module 528689); the text wraps before it reaches them.
 fn category_header(
     title: &'static str,
     beta: bool,
     description: Runs,
     marker: Option<AnyElement>,
+    decoration: Option<AnyElement>,
 ) -> impl IntoElement {
+    let words = div()
+        .debug_selector(|| "settings-header-words".to_owned())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(24.))
+                .line_height(px(32.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--text-strong"))
+                .child(div().min_w_0().child(dc_intl::tr(title)))
+                .when(beta, |this| this.child(beta_badge())),
+        )
+        .when(!description.is_empty(), |this| {
+            // `runs_text` takes the link presses for the category `link_owner` named (Profile Privacy's Learn more).
+            this.child(render::runs_text(description, "--text-subtle"))
+        });
     div()
         .flex()
         .flex_col()
@@ -1097,25 +1124,10 @@ fn category_header(
             div()
                 .pb(px(20.))
                 .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(24.))
-                        .line_height(px(32.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(color("--text-strong"))
-                        .child(div().min_w_0().child(dc_intl::tr(title)))
-                        .when(beta, |this| this.child(beta_badge())),
-                )
-                .when(!description.is_empty(), |this| {
-                    // `runs_text` takes the link presses for the category `link_owner` named (Profile Privacy's
-                    // Learn more).
-                    this.child(render::runs_text(description, "--text-subtle"))
-                }),
+                .items_center()
+                .gap(px(24.))
+                .child(words)
+                .children(decoration.map(|buttons| div().flex_none().child(buttons))),
         )
         // The spacer carries `data-settings-category-key`: the scroll-spy watches it.
         .child(div().relative().h(px(1.)).children(marker))
@@ -1126,7 +1138,7 @@ fn category(title: Option<&'static str>, rows: Vec<Row>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .children(title.map(|title| category_header(title, false, &[], None)))
+        .children(title.map(|title| category_header(title, false, &[], None, None)))
         .child(
             div()
                 .flex()
@@ -1142,7 +1154,7 @@ fn category_marked(title: &'static str, marker: AnyElement, rows: Vec<Row>) -> A
     div()
         .flex()
         .flex_col()
-        .child(category_header(title, false, &[], Some(marker)))
+        .child(category_header(title, false, &[], Some(marker), None))
         .child(
             div()
                 .flex()
@@ -4018,6 +4030,58 @@ mod gravecord_gpui_tests {
             near(fill.r, 37.) && near(fill.g, 172.) && near(fill.b, 232.) && (fill.a - 0.5).abs() < 0.01,
             "{fill:?}"
         );
+    }
+
+    /// The NEW pill on a 48px tile is one line in every language, wider than the tile or not.
+    #[gpui::test]
+    fn a_long_badge_on_a_tile_does_not_break(cx: &mut gpui::TestAppContext) {
+        struct Tile;
+        impl Render for Tile {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let at = |name: &'static str| div().absolute().left(px(2.)).debug_selector(move || name.to_owned());
+                div()
+                    .size_full()
+                    .child(div().relative().size(px(48.)).child(at("on-tile").child(badge("WWWWWWWWWW"))))
+                    .child(div().relative().size(px(480.)).child(at("free").child(badge("WWWWWWWWWW"))))
+            }
+        }
+        let (_view, cx) = cx.add_window_view(|_, _| Tile);
+        cx.run_until_parked();
+        let free = cx.debug_bounds("free").unwrap().size;
+        assert!(free.width > px(48.), "{free:?}");
+        assert_eq!(cx.debug_bounds("on-tile").unwrap().size, free);
+    }
+
+    /// A header's text wraps before the buttons beside it.
+    #[gpui::test]
+    fn a_long_header_stops_before_its_buttons(cx: &mut gpui::TestAppContext) {
+        struct Header;
+        impl Render for Header {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let buttons = div()
+                    .debug_selector(|| "header-buttons".to_owned())
+                    .w(px(300.))
+                    .h(px(40.));
+                let words = "Keybinds are custom shortcuts that let you do certain actions within Discord without having to navigate menus.";
+                let description: Runs = Box::leak(Box::new([(words, false)]));
+                div().w(px(696.)).child(category_header(
+                    "Custom Keybinds",
+                    false,
+                    description,
+                    None,
+                    Some(buttons.into_any_element()),
+                ))
+            }
+        }
+        let (_view, cx) = cx.add_window_view(|_, _| Header);
+        cx.run_until_parked();
+        let words = cx.debug_bounds("settings-header-words").unwrap();
+        let buttons = cx.debug_bounds("header-buttons").unwrap();
+        assert_eq!(buttons.right(), px(696.));
+        assert_eq!(words.right() + px(24.), buttons.left());
+        // The title, the space and at least two lines of the description.
+        assert!(words.size.height >= px(32. + 4. + 36.), "{words:?}");
+        assert_eq!(words.center().y, buttons.center().y);
     }
 
     /// The card is 220px wide: a long name ends in an ellipsis and leaves the avatar whole.

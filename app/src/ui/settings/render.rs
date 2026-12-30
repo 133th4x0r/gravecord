@@ -1431,42 +1431,21 @@ impl Root {
                         let marker = self
                             .anchor_probe(format!("settings-marker:{key}"))
                             .into_any_element();
-                        let header = category_header(
+                        // `useHeaderDecoration`: Add a Keybind, and the App Icon header's two buttons.
+                        let decoration = if *key == super::keybinds::CATEGORY {
+                            Some(self.kb_add_button(cx))
+                        } else if *key == "appearance_in_app_icon_category" {
+                            Some(self.app_icon_buttons(cx))
+                        } else {
+                            None
+                        };
+                        category_header(
                             title,
                             super::typing_indicator::has_beta_badge(key),
                             self.detect_description(key, description),
                             Some(marker),
-                        );
-                        // `useHeaderDecoration`: the App Icon header carries its buttons at the right.
-                        if *key == super::keybinds::CATEGORY {
-                            // `useHeaderDecoration`: the Add a Keybind button at the right of the header.
-                            div()
-                                .relative()
-                                // The description stops before the button (`system.json`: 517px wide).
-                                .child(div().max_w(px(517.)).child(header))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(px(16.))
-                                        .right_0()
-                                        .child(self.kb_add_button(cx)),
-                                )
-                                .into_any_element()
-                        } else if *key == "appearance_in_app_icon_category" {
-                            div()
-                                .relative()
-                                .child(header)
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(px(7.))
-                                        .right_0()
-                                        .child(self.app_icon_buttons(cx)),
-                                )
-                                .into_any_element()
-                        } else {
-                            header.into_any_element()
-                        }
+                            decoration,
+                        )
                     }))
                     // A top-level category keeps its 1px spacer without a title too (the input profile rows).
                     .when(*key == "voice_input_profile_category", |this| {

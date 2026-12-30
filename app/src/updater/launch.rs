@@ -1169,7 +1169,7 @@ mod start_tests {
 
     #[test]
     fn a_setup_staged_long_ago_waits_longer_for_a_newer_one() {
-        let minutes = |minutes| Some(Duration::from_secs(minutes * 60));
+        let minutes = |minutes: u64| Some(Duration::from_secs(minutes * 60));
         assert_eq!(freshness_deadline(None), STAGED_FRESHNESS_DEADLINE);
         assert_eq!(freshness_deadline(minutes(59)), STAGED_FRESHNESS_DEADLINE);
         assert_eq!(freshness_deadline(minutes(60)), OLD_STAGED_FRESHNESS_DEADLINE);

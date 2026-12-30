@@ -44,8 +44,8 @@ update.too-many = GitHub пока не принимает запросы из в
 # Settings > Gravecord.
 gravecord.nightly-build = {version} nightly
 gravecord.stable-build = {version} стабильная
-gravecord.nightly-build-of = {version} nightly, {day} {month}
-gravecord.stable-build-of = {version} стабильная, {day} {month}
+gravecord.nightly-build-of = {version} nightly, {date}
+gravecord.stable-build-of = {version} стабильная, {date}
 gravecord.new-in = Новое в {version}
 gravecord.new-here = Новое в этой версии
 gravecord.releases = Все версии

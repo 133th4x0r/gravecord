@@ -44,8 +44,8 @@ update.too-many = GitHub n'accepte plus de requêtes de ton réseau pour l'insta
 # Settings > Gravecord.
 gravecord.nightly-build = {version} nightly
 gravecord.stable-build = {version} stable
-gravecord.nightly-build-of = {version} nightly, {day} {month}
-gravecord.stable-build-of = {version} stable, {day} {month}
+gravecord.nightly-build-of = {version} nightly, {date}
+gravecord.stable-build-of = {version} stable, {date}
 gravecord.new-in = Nouveautés de la {version}
 gravecord.new-here = Nouveautés de cette version
 gravecord.releases = Toutes les versions

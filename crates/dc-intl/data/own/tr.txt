@@ -41,8 +41,8 @@ update.too-many = GitHub şimdilik ağından daha fazla istek kabul etmiyor, bir
 
 gravecord.nightly-build = {version} nightly
 gravecord.stable-build = {version} kararlı
-gravecord.nightly-build-of = {version} nightly, {day} {month}
-gravecord.stable-build-of = {version} kararlı, {day} {month}
+gravecord.nightly-build-of = {version} nightly, {date}
+gravecord.stable-build-of = {version} kararlı, {date}
 gravecord.new-in = {version} sürümündeki yenilikler
 gravecord.new-here = Bu sürümdeki yenilikler
 gravecord.releases = Tüm sürümler
