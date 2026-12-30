@@ -682,7 +682,7 @@ impl Root {
                     .child(
                         small_button("new-member-mention", "", true)
                             .child(SharedString::from(label))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(self.on_row(cx, move |this, _, window, cx| {
                                 // `INSERT_TEXT` with `<@id>` (module 448290 `C`).
                                 let mention = format!("<@{user}> ");
                                 this.composer
@@ -727,6 +727,7 @@ impl Root {
             .children(verified.then(|| {
                 // `botTagVerified`: a 16px tick, 3.2px into the tag's padding.
                 let tick = div()
+                    .flex_none()
                     .ml(px(-3.2))
                     .size(px(16.))
                     .child(icon("select_check", 16., "--white"));
@@ -754,6 +755,7 @@ impl Root {
             }))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(12.8))
                     .line_height(px(15.))
                     .font_weight(FontWeight(600.))
@@ -1106,6 +1108,7 @@ impl Root {
             .child(
                 div()
                     .mt(px(16.))
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1116,6 +1119,7 @@ impl Root {
                             Tip::text(dc_intl::t("oMx98L"), Side::Top),
                             div()
                                 .size(px(18.))
+                                .flex_none()
                                 .rounded(px(crate::ui::theme_radius(4.)))
                                 .bg(color("--control-primary-background-default"))
                                 .flex()
@@ -1127,6 +1131,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(15.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
@@ -1489,6 +1494,7 @@ impl Root {
                         .child(icon("shop_circle_error", 16., "--text-feedback-warning"))
                         .child(
                             text(14., 18., 400., "--text-feedback-warning")
+                                .min_w_0()
                                 .child(dc_intl::tr("Unable to load server profile")),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {

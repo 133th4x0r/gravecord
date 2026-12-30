@@ -19,6 +19,7 @@ mod games;
 #[cfg(feature = "capture")]
 mod harness;
 mod heap_trim;
+mod icon_pack;
 mod idle;
 mod inert;
 mod inline;
@@ -26,6 +27,7 @@ mod instance;
 mod intl;
 mod keep_awake;
 mod latency;
+mod log_writer;
 mod logging;
 mod login_art;
 mod lottie;
@@ -44,6 +46,8 @@ mod perf;
 mod pictures;
 mod plugins;
 mod power;
+#[cfg(windows)]
+mod program_pages;
 mod provenance;
 mod relaunch;
 mod release_key;
@@ -51,6 +55,7 @@ mod rive;
 mod rpc;
 mod send_policy;
 mod shell;
+mod slow_turns;
 mod sound_file;
 mod sounds;
 mod speech;
@@ -95,14 +100,23 @@ use std::rc::Rc;
 #[global_allocator]
 static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
 
-/// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
+/// Icons live in `app/assets/icons`, geometry extracted from the pinned build; the program holds them (`icon_pack`).
+/// Other pictures are read from the folder.
 struct Assets {
     root: PathBuf,
 }
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(std::fs::read(self.root.join(path)).ok().map(Cow::Owned))
+        // An icon is loaded in the middle of the first frame that shows it: a file would hold the window up.
+        if let Some(icon) = icon_pack::get(path) {
+            return Ok(icon.map(Cow::Borrowed));
+        }
+        Ok(
+            gpui::turns::part("icon files read", || std::fs::read(self.root.join(path)))
+                .ok()
+                .map(Cow::Owned),
+        )
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
@@ -631,8 +645,31 @@ pub(crate) fn retry_missing_core_fonts(cx: &mut App) {
     spawn_background_font_load(cx, None);
 }
 
+/// How long the app may take to go once it quits. A device driver or a file on a sleeping disk can hold the last
+/// steps up without end, and a setup that waits for the app to go gives it 10 s.
+#[cfg(windows)]
+const QUIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// Ends the process when it is still there [`QUIT_LIMIT`] after quitting began. Everything is saved by then.
+#[cfg(windows)]
+fn limit_the_quit() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    let _ = std::thread::Builder::new()
+        .name("quit-limit".to_owned())
+        .spawn(|| {
+            std::thread::sleep(QUIT_LIMIT);
+            tracing::warn!("quitting takes too long; the process ends now");
+            logging::drain();
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            }
+        });
+}
+
 fn main() -> std::process::ExitCode {
-    match run() {
+    let ended = run();
+    logging::drain();
+    match ended {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             report_fatal(&error);
@@ -656,12 +693,14 @@ fn run() -> Result<()> {
     #[cfg(feature = "capture")]
     replay_switches();
     // The en-US strings, which every frame reads and which take about 40 ms to decompress and parse, load on their own
-    // thread while the window opens, not on the UI thread inside the first frame.
+    // thread while the window opens, not on the UI thread inside the first frame. The patterns that every page of
+    // messages is searched with follow them.
     let _ = std::thread::Builder::new()
         .name("preload".to_owned())
         .spawn(|| {
             dc_intl::preload();
             start_trace::mark("intl_loaded");
+            dc_state::coded_links::prepare();
         });
     inert::init();
     pictures::init();
@@ -739,7 +778,8 @@ fn run() -> Result<()> {
     let carry = updater::launch::Carried::from_args(std::env::args())
         .merged(updater::launch::carried_at_start(primary));
     // An update is installed before the main window opens (`updater::launch`): a setup an earlier session staged at
-    // once, else one the feed offers within the check's deadline. The setup starts the new version.
+    // once, else one the feed offers within the check's deadline, asked while the start goes on below. The setup
+    // starts the new version.
     #[cfg(feature = "capture")]
     let (launch, scripted_handover) = match updater::launch::scripted() {
         Some(scripted) => {
@@ -834,6 +874,7 @@ fn run() -> Result<()> {
         storage::flush();
         latency::flush();
     });
+    icon_pack::warm();
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
@@ -845,6 +886,14 @@ fn run() -> Result<()> {
             cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).
             ui::image_cache::start(cx);
+            #[cfg(windows)]
+            if !storage::is_capture_run() {
+                cx.on_app_quit(|_| {
+                    limit_the_quit();
+                    async {}
+                })
+                .detach();
+            }
             // Core faces (`gg sans` and `gg mono`) finish reading and register beside window creation and shell build,
             // and are joined before the initial paint so the first frame always shapes with the real faces.
             let text_system = cx.text_system().clone();
@@ -889,13 +938,16 @@ fn run() -> Result<()> {
                 perf::checkpoint("fonts_added");
                 Ok(())
             });
-            // A normal start never shows the splash: only an update that is already here does.
-            let update = match launch {
-                updater::launch::Start::Updating { progress } => Some(progress),
-                updater::launch::Start::Installed => {
-                    Some(updater::launch::Progress::handed_over())
+            // A normal start never shows the splash: only an update that is here or offered does.
+            let (update, answer_limit) = match launch {
+                updater::launch::Start::Updating { progress } => (Some(progress), None),
+                updater::launch::Start::Checking { progress, limit } => {
+                    (Some(progress), Some(limit))
                 }
-                updater::launch::Start::Normal => None,
+                updater::launch::Start::Installed => {
+                    (Some(updater::launch::Progress::handed_over()), None)
+                }
+                updater::launch::Start::Normal => (None, None),
             };
             start_trace::mark("launch_check_decided");
             // The session started beside the check stays connected behind the splash and goes to the main window when
@@ -1013,6 +1065,8 @@ fn run() -> Result<()> {
                 let _ = std::thread::Builder::new()
                     .name("post-start".to_owned())
                     .spawn(|| {
+                        #[cfg(windows)]
+                        program_pages::read_ahead(memory_pressure::now());
                         autostart::refresh_at_launch();
                         media_file::sweep();
                     });
@@ -1042,6 +1096,7 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 let shell = window.entity(cx).expect("the shell exists");
+                slow_turns::start();
                 // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
                 #[cfg(windows)]
                 ui::render_health::start(window.into(), cx);
@@ -1147,6 +1202,20 @@ fn run() -> Result<()> {
                 }
                 cx.quit();
             });
+            if let Some(limit) = answer_limit {
+                ui::update_splash::run_when_offered(
+                    cx,
+                    progress,
+                    limit,
+                    !hidden,
+                    !hidden && !flags.inactive,
+                    fonts_added.clone(),
+                    restore_target,
+                    Box::new(open_main),
+                    quit,
+                );
+                return;
+            }
             ui::update_splash::run_with_focus(
                 cx,
                 progress,
@@ -1168,6 +1237,8 @@ fn run() -> Result<()> {
     dc_voice::shutdown();
     // A call still open leaves with the gateway's close.
     net::close_gateway_at_exit();
+    // Dropping the runtime would wait for whatever its blocking threads read or look up.
+    runtime.shutdown_background();
     Ok(())
 }
 
@@ -1175,8 +1246,10 @@ fn run() -> Result<()> {
 fn write_capture(cx: &mut App, window: gpui::AnyWindowHandle, path: &Path) {
     let result = window.update(cx, |_, window, cx| {
         parity::clear();
-        ui::regions::prepare_hand_draw(window, cx);
-        window.draw(cx).clear(cx);
+        harness::overflow::beside_shot(path, window, cx, |window, cx| {
+            ui::regions::prepare_hand_draw(window, cx);
+            window.draw(cx).clear(cx);
+        });
         parity::write(&path.with_extension("layout.json"));
         parity::write_scene(&path.with_extension("scene.json"), window);
         window.render_to_image()

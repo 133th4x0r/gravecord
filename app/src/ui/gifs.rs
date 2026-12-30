@@ -646,6 +646,8 @@ impl Root {
 
     pub(super) fn ensure_gifs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_gif_provider_cache(cx);
+        // Not in the pinned client: EquiTweaks' `gifPickerTyping`.
+        self.gif_picker_typing_start(cx);
         if let Some(gifs) = self.gifs.as_mut() {
             gifs.view = GifView::Categories;
             gifs.provider_menu_open = false;
@@ -1142,11 +1144,6 @@ impl Root {
         {
             *at = Some(std::time::Instant::now());
         }
-        if target == GifPickerTarget::SendToChat
-            && super::plugin_hooks::equi_tweaks::gif_picker_typing()
-        {
-            self.notify_typing();
-        }
         let Some(gifs) = self.gifs_slot_mut(target) else {
             return;
         };
@@ -1287,6 +1284,10 @@ impl Root {
 
     /// `selectGIF`: analytics-side `POST /gifs/select`, then the GIF's page URL as a message.
     fn send_gif(&mut self, gif: &Gif, query: &str, cx: &mut Context<Self>) {
+        self.in_picker_view(|this| this.send_gif_here(gif, query, cx));
+    }
+
+    fn send_gif_here(&mut self, gif: &Gif, query: &str, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };
@@ -1386,6 +1387,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(16.))
                             .line_height(px(16.))
                             .font_weight(FontWeight(600.))
@@ -1424,7 +1426,7 @@ impl Root {
             config.hide_favorites,
             super::plugin_hooks::gif_collections::only_show_collections(),
         );
-        let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut tiles = super::tile_rows::TileRows::new(columns, GAP);
         if show_collections {
             for (idx, (col_name, display_name, cover_url)) in
                 self.gif_collections_tiles().into_iter().enumerate()
@@ -1554,7 +1556,7 @@ impl Root {
                 }))
                 .into_any_element(),
             );
-            let leading = tiles.len();
+            let leading = tiles.count();
             let (scroll_top, view_height) = (
                 -f32::from(categories_scroll.offset().y),
                 f32::from(categories_scroll.bounds().size.height),
@@ -1600,8 +1602,11 @@ impl Root {
                     }
                     continue;
                 }
-                if row == rows.start && (leading + index).is_multiple_of(columns) {
-                    tiles.extend(room(rows.start - first_row));
+                if row == rows.start
+                    && (leading + index).is_multiple_of(columns)
+                    && let Some(room) = room(rows.start - first_row)
+                {
+                    tiles.push_line(room);
                 }
                 let query = name.clone();
                 tiles.push(
@@ -1623,7 +1628,9 @@ impl Root {
                     .into_any_element(),
                 );
             }
-            tiles.extend(room(row_count - rows.end));
+            if let Some(room) = room(row_count - rows.end) {
+                tiles.push_line(room);
+            }
         }
         div()
             .relative()
@@ -1635,10 +1642,7 @@ impl Root {
                     .track_scroll(&categories_scroll)
                     .overflow_y_scroll()
                     .p(px(12.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .children(tiles),
+                    .child(tiles.finish()),
             )
             // Masonry `297778.f` with `fade: true` (`thin_tqapBM fade_tqapBM`).
             .child(super::scrollbar::thin_vertical_fade(categories_scroll))
@@ -2119,6 +2123,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
@@ -2193,6 +2198,8 @@ impl Root {
                                             }))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(if selected {
@@ -2210,6 +2217,7 @@ impl Root {
                                             .when(selected, |row| {
                                                 row.child(
                                                     div()
+                                                        .flex_none()
                                                         .size(px(18.))
                                                         .rounded_full()
                                                         .bg(color("--control-primary-background-default"))

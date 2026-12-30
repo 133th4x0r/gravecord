@@ -914,6 +914,11 @@ fn run(
     // full-resolution staging allocation when zero-copy NV12 mode activates.
     let ready = Arc::new(AtomicBool::new(!cfg!(windows)));
     let gpu_active = Arc::new(AtomicBool::new(false));
+    // A source looked at on a clock is asked about whether it changed or not; what it delivered is what arrives.
+    #[cfg(windows)]
+    let polled = false;
+    #[cfg(not(windows))]
+    let polled = super::capture::read_directly(settings.source);
     let make_want = || {
         let gate = state.clone();
         let ready_gate = ready.clone();
@@ -923,13 +928,15 @@ fn run(
             let ready = ready_gate.load(Ordering::Acquire);
             let stop = gate.stop.load(Ordering::Acquire);
             let now = micros(gate.origin).max(1);
-            record_source_delivery(
-                ready,
-                stop,
-                &gate.delivered_cadence,
-                &gate.delivered,
-                now,
-            );
+            if !polled {
+                record_source_delivery(
+                    ready,
+                    stop,
+                    &gate.delivered_cadence,
+                    &gate.delivered,
+                    now,
+                );
+            }
             should_admit_frame(
                 ready,
                 stop,
@@ -947,6 +954,9 @@ fn run(
         let send = frames_send.clone();
         move |frame: Frame| {
             delivered.captured.fetch_add(1, Ordering::AcqRel);
+            if polled {
+                delivered.delivered.fetch_add(1, Ordering::AcqRel);
+            }
             if frame.hdr {
                 delivered.hdr_frames.fetch_add(1, Ordering::AcqRel);
             }
@@ -1025,9 +1035,13 @@ fn run(
             state
                 .codec_failure
                 .store(codec_to_u8(failed) + 1, Ordering::Release);
-            state
-                .requested_codec
-                .store(codec_to_u8(VideoCodec::H264), Ordering::Release);
+            // Another codec asked for in the meantime is the one to open next.
+            let _ = state.requested_codec.compare_exchange(
+                codec_to_u8(failed),
+                codec_to_u8(VideoCodec::H264),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
             state
                 .active_codec
                 .store(codec_to_u8(VideoCodec::H264), Ordering::Release);

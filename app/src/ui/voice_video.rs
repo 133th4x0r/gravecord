@@ -1170,7 +1170,10 @@ impl Root {
         // of it is presented then (`memory_release`).
         let me = self.stores.current_user.as_ref().map(|me| me.id);
         let client_inactive = client_unfocused(cx);
-        let pause_own = client_inactive && pause_own_preview_unfocused();
+        // Not in the pinned client: NeverPausePreviews keeps the account's own preview playing.
+        let pause_own = client_inactive
+            && pause_own_preview_unfocused()
+            && !crate::plugin_on!("NeverPausePreviews");
         let overlay_keys = self.overlay_video_keys();
         let pause_all = !self.call_popped_out()
             && overlay_keys.is_empty()
@@ -2680,7 +2683,7 @@ impl Root {
 
     /// The call is left: every stream watched or sent in it ends, and no watch waits for it any more.
     pub(crate) fn streams_stop_all(&mut self, cx: &mut Context<Self>) {
-        if dc_media::screen::DESKTOP_PICKS && self.go_live.is_some() {
+        if dc_media::screen::desktop_picks() && self.go_live.is_some() {
             self.close_go_live(cx);
         }
         self.video.pending_watch = None;

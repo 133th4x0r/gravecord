@@ -365,7 +365,7 @@ pub(in crate::ui) fn read_ui_in(state: &State) -> Option<UiSettings> {
 }
 
 fn current_ui() -> Option<UiSettings> {
-    crate::plugins::with(read_ui_in)
+    (*crate::plugins::kept(read_ui_in)).clone()
 }
 
 pub(in crate::ui) fn read_auto_in(state: &State) -> Option<AutoCompleteSettings> {
@@ -1497,6 +1497,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color(if is_hidden {

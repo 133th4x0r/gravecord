@@ -335,6 +335,7 @@ impl Root {
             })
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(self.chat_font_size()))
                     .line_height(px((self.chat_font_size() * 1.375).round()))
                     .font_weight(FontWeight(500.))
