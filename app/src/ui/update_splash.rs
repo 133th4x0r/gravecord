@@ -4,9 +4,10 @@
 //! drags it (`-webkit-app-region: drag`). gravecord shows it while an update found at launch downloads and installs
 //! (`updater::launch`); when the main window opens instead, the splash closes 100 ms after it, as `pageReady` does.
 //!
-//! Once a setup is started (one just downloaded, or one an earlier session staged: "Installing updates…") the splash
+//! Once a setup is started (one just downloaded, or one an earlier session staged: "Installing update…") the splash
 //! stays until the setup closes it (`winsys::ask_to_close` posts `WM_CLOSE` to the app's windows once the setup has
-//! checked itself), at most [`HOLD_FOR_SETUP`]; the copy itself happens after the app has quit, with nothing on screen.
+//! checked itself), at most [`HOLD_FOR_SETUP`]. The setup's own window opens in the same place and starts with the same
+//! words and the same mark, so that the two look like one.
 //!
 //! Not as the official one: the picture is the gravecord mark, which fills up with the download while its eyes follow
 //! it (`dc_release::update_mark`, shared with the setup's window `dc-setup/src/update_ui.rs`), so there is no bar. There
@@ -73,8 +74,8 @@ pub enum Status {
         total: u32,
         progress: Option<f32>,
     },
-    /// `installing-updates`.
-    Installing { current: u32, total: u32 },
+    /// `installing-updates`, without the host's count: it is always one. `downloaded`: this start downloaded it.
+    Installing { downloaded: bool },
     /// `launching`.
     Launching,
 }
@@ -93,15 +94,8 @@ impl Status {
                     (done.min(total) as f64 * 100. / total as f64) as f32
                 }),
             },
-            Phase::Installing | Phase::Quit => Self::Installing {
-                current: 1,
-                total: 1,
-            },
-            // The host's `installing-updates` with no count of its own.
-            Phase::Handover => Self::Installing {
-                current: 0,
-                total: 1,
-            },
+            Phase::Installing | Phase::Quit => Self::Installing { downloaded: true },
+            Phase::Handover => Self::Installing { downloaded: false },
             Phase::Start => Self::Launching,
         }
     }
@@ -109,10 +103,7 @@ impl Status {
     /// `getStatusText`.
     pub fn text(&self) -> String {
         match *self {
-            Self::Installing { current: 0, .. } => dc_intl::t("splash.installing").to_owned(),
-            Self::Installing { current, total } => {
-                dc_intl::msg!("splash.installing-one", current = current, total = total)
-            }
+            Self::Installing { .. } => dc_intl::t("splash.installing").to_owned(),
             Self::Downloading { current: 0, .. } => dc_intl::t("splash.downloading").to_owned(),
             Self::Downloading { current, total, .. } => {
                 dc_intl::msg!("splash.downloading-one", current = current, total = total)
@@ -134,11 +125,11 @@ impl Status {
     /// while nothing is known.
     pub fn mood(&self) -> Mood {
         match *self {
-            Self::Checking | Self::Installing { current: 0, .. } => Mood::Searching,
+            Self::Checking | Self::Installing { downloaded: false } => Mood::Searching,
             Self::Downloading { .. } => self
                 .progress()
                 .map_or(Mood::Searching, |percent| Mood::Working(percent / 100.)),
-            Self::Installing { .. } => Mood::Working(1.),
+            Self::Installing { downloaded: true } => Mood::Working(1.),
             Self::Launching => Mood::Done,
         }
     }
@@ -153,10 +144,7 @@ impl Status {
                 total: 1,
                 progress: Some(42.),
             },
-            "installing" => Self::Installing {
-                current: 1,
-                total: 1,
-            },
+            "installing" => Self::Installing { downloaded: true },
             "launching" => Self::Launching,
             _ => return None,
         })
@@ -761,22 +749,11 @@ mod tests {
             progress: None,
         };
         assert_eq!(first.text(), "Downloading updates\u{2026}");
-        assert_eq!(
-            Status::Installing {
-                current: 1,
-                total: 1
-            }
-            .text(),
-            "Installing update 1 of 1\u{2026}"
-        );
-        assert_eq!(
-            Status::Installing {
-                current: 0,
-                total: 1
-            }
-            .text(),
-            "Installing updates\u{2026}"
-        );
+        // The words the setup's window starts with (`dc-setup/src/update_ui.rs`).
+        for downloaded in [true, false] {
+            assert_eq!(Status::Installing { downloaded }.text(), "Installing update\u{2026}");
+        }
+        assert_eq!(dc_intl::t("splash.preparing"), "Checking update package\u{2026}");
     }
 
     #[test]
@@ -794,13 +771,12 @@ mod tests {
         );
         for phase in [Phase::Installing, Phase::Quit] {
             let status = Status::from_phase(phase);
-            assert_eq!(status.text(), "Installing update 1 of 1\u{2026}");
+            assert_eq!(status.text(), "Installing update\u{2026}");
             assert_eq!(status.progress(), None);
         }
-        // A staged setup: the host's count-less words.
         assert_eq!(
             Status::from_phase(Phase::Handover).text(),
-            "Installing updates\u{2026}"
+            "Installing update\u{2026}"
         );
         assert_eq!(Status::from_phase(Phase::Start), Status::Launching);
         assert_eq!(Status::Checking.progress(), None);

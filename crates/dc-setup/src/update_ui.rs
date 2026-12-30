@@ -107,6 +107,8 @@ struct Shared {
     busy: AtomicBool,
     /// Everything is in place and the new version is being started.
     starting: AtomicBool,
+    /// The app's splash has just filled the mark with the download: it stays full instead of starting over.
+    full: bool,
     close_hint: AtomicBool,
     exit_code: AtomicU32,
     lock: Mutex<Option<winsys::SetupLock>>,
@@ -123,6 +125,7 @@ impl Default for Shared {
             failed: Mutex::new(None),
             busy: AtomicBool::new(true),
             starting: AtomicBool::new(false),
+            full: false,
             close_hint: AtomicBool::new(false),
             exit_code: AtomicU32::new(0),
             lock: Mutex::new(None),
@@ -161,6 +164,7 @@ impl Shared {
             return Mood::Failed;
         }
         match self.permille.load(Ordering::Relaxed) {
+            permille if self.full && (permille == INDETERMINATE || permille < 1000) => Mood::Working(1.),
             INDETERMINATE => Mood::Searching,
             permille if permille >= 1000 => {
                 if self.busy.load(Ordering::Relaxed) && !self.starting.load(Ordering::Relaxed) {
@@ -625,13 +629,7 @@ fn run_install_steps(
     let plan = install::Plan::silent(dir.to_path_buf(), old.as_ref(), desktop.as_deref(), options);
     let app_exe = plan.dir.join("gravecord.exe");
 
-    let close = |permille: u32| {
-        shared.set_stage(
-            hwnd,
-            permille,
-            "Installing update\u{2026}",
-            "Closing gravecord\u{2026}",
-        );
+    let close = || {
         anyhow::ensure!(
             winsys::close_or_end(&app_exe, Duration::from_secs(10)),
             "gravecord is still running. Close it and click Retry update."
@@ -642,7 +640,7 @@ fn run_install_steps(
     // launch there is only its splash, which goes at once.
     let app_in_use = env_is("GRAVECORD_SETUP_APP_IN_USE", "1");
     if !app_in_use {
-        close(INDETERMINATE)?;
+        close()?;
     }
 
     let mut last_pct = u32::MAX;
@@ -662,7 +660,13 @@ fn run_install_steps(
     };
     let prepared = install::prepare(&archive, &stub, &plan, &mut progress)?;
     if app_in_use {
-        close(890)?;
+        shared.set_stage(
+            hwnd,
+            890,
+            "Installing update\u{2026}",
+            "Closing gravecord\u{2026}",
+        );
+        close()?;
     }
     prepared.finish(&mut progress)?;
 
@@ -857,7 +861,7 @@ pub fn run_update(options: Options, exe: &Path, default_dir: PathBuf) -> anyhow:
     let start_inactive = env_is("GRAVECORD_SETUP_INACTIVE", "1");
 
     winsys::com_init();
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Shared { full: env_is("GRAVECORD_SETUP_DOWNLOADED", "1"), ..Default::default() });
     let hwnd_slot = Arc::new(std::sync::atomic::AtomicIsize::new(0));
     let wake_slot = hwnd_slot.clone();
     let Some(lock) = winsys::SetupLock::try_claim(&dir, move || {
@@ -882,7 +886,7 @@ pub fn run_update(options: Options, exe: &Path, default_dir: PathBuf) -> anyhow:
         options,
         shared: shared.clone(),
         started: Instant::now(),
-        motion: Cell::default(),
+        motion: Cell::new(Motion::default().settled(shared.mood(), 0.)),
         drawn_at: Cell::new(0.),
         still: None,
         hover: None,
@@ -1094,6 +1098,18 @@ mod tests {
         assert_eq!(shared.mood(), Mood::Done);
         *shared.failed.lock().unwrap() = Some(Failure::new("no"));
         assert_eq!(shared.mood(), Mood::Failed);
+    }
+
+    #[test]
+    fn after_a_download_the_mark_stays_full() {
+        let shared = Shared { full: true, ..Default::default() };
+        for permille in [INDETERMINATE, 0, 400, 1000] {
+            shared.permille.store(permille, Ordering::Relaxed);
+            assert_eq!(shared.mood(), Mood::Working(1.));
+        }
+        assert_eq!(Motion::default().settled(shared.mood(), 0.).level(), 1.);
+        shared.starting.store(true, Ordering::Relaxed);
+        assert_eq!(shared.mood(), Mood::Done);
     }
 
     #[test]

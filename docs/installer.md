@@ -188,13 +188,15 @@ host's splash does:
 - A setup the hourly check staged in an earlier session is installed before any window. Its note `update\staged.json`
   survives the restart; the file is found by its version (never by a path in the note), checked again from disk
   (digest and release signature) and run with the same arguments as the button. A file that fails is deleted, never
-  run. No session or cache is started; the splash shows "Installing updates…".
+  run. No session or cache is started. The feed is asked first whether a newer one is out, with 1.5 s allowed, or 5 s
+  when the setup was staged more than an hour ago; that one is downloaded behind the splash instead. When it does not
+  come, the staged one is installed. The splash shows "Checking for updates…", then "Installing update…".
 - Otherwise the release feed is asked beside the rest of the start, with nothing on screen: 1.5 s are allowed, 4 s when
   started minimized (the official host has no short deadline: `DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS` defaults to 0). No
   answer, a failure or nothing newer opens the main window normally and leaves the background check as it was; its first
   check takes the start's answer instead of asking again. The first start of a version that was installed at launch does
   not ask. An offered update downloads and verifies behind the update
-  splash (300 x 350, "Downloading update 1 of 1…" with its bar, then "Installing update 1 of 1…"); the setup is started
+  splash (300 x 350, "Downloading update 1 of 1…" with its bar, then "Installing update…"); the setup is started
   and the app quits. A download that stalls for 6 s or runs longer than 10 s gets an "Open anyway" button. If the download fails, the main window opens and the hourly check tries again later; if the
   setup does not start, or the start stopped waiting while the download ran, the verified update stays behind the
   button. A stored login's session, started beside the check, stays connected behind the splash and goes to the main
