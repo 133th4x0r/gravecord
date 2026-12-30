@@ -61,6 +61,8 @@ hidden .path
 hidden icon
 hidden mask_icon
 hidden log_effect
+hidden .send_favorites#1
+hidden .value#1
 hidden tracing::info!
 hidden tracing::warn!
 hidden tracing::error!

@@ -286,7 +286,7 @@ impl Root {
             }
             // Answered elsewhere (`rpc_asked`).
             Ask::Authorize { .. } | Ask::SoundboardSounds | Ask::PlaySoundboardSound { .. } => {
-                invalid(codes::UNKNOWN_ERROR, dc_intl::tr("Unknown Error"))
+                invalid(codes::UNKNOWN_ERROR, "Unknown Error")
             }
         }
     }

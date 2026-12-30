@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn sizes_round_up_in_decimal_units() {
         assert_eq!(format_size(25), "1 KB");
-        assert_eq!(format_size(999_999), "1000 KB");
+        assert_eq!(format_size(999_999), "1,000 KB");
         assert_eq!(format_size(1_500_000), "2 MB");
         assert_eq!(format_size(2_340_000_000), "2.3 GB");
     }

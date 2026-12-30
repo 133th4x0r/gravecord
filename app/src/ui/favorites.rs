@@ -228,7 +228,7 @@ impl Root {
             return;
         }
         favorites.guild_visible = Some(visible);
-        self.send_favorites(&favorites, dc_intl::tr("Hide Favorites"));
+        self.send_favorites(&favorites, "Hide Favorites");
         if !visible && self.favorites_view {
             self.favorites_view = false;
             self.select_home(None);
@@ -1026,7 +1026,7 @@ impl Root {
     pub(super) fn favorites_toggled(&mut self, on: bool) {
         let mut favorites = self.stores.favorites();
         favorites.guild_visible = Some(on);
-        self.send_favorites(&favorites, dc_intl::tr("Show Favorites server"));
+        self.send_favorites(&favorites, "Show Favorites server");
         if !on && self.favorites_view {
             self.favorites_view = false;
         }
@@ -1127,7 +1127,7 @@ impl Root {
             .find(|(id, known)| *id == category_id && known.kind == FAVORITE_CATEGORY)
         {
             entry.collapsed = !entry.collapsed;
-            self.send_favorites(&favorites, dc_intl::tr("Collapse Category"));
+            self.send_favorites(&favorites, "Collapse Category");
             cx.notify();
         }
     }
@@ -1147,7 +1147,7 @@ impl Root {
                 known.parent_id = 0;
             }
         }
-        self.send_favorites(&favorites, dc_intl::tr("Delete Category"));
+        self.send_favorites(&favorites, "Delete Category");
         cx.notify();
     }
 
@@ -1542,7 +1542,7 @@ impl Root {
             return;
         }
         if favorites.add_channel(channel, Some(kind)) {
-            self.send_favorites(&favorites, dc_intl::tr("Add to Favorites"));
+            self.send_favorites(&favorites, "Add to Favorites");
         }
         cx.notify();
     }
