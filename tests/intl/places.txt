@@ -154,9 +154,6 @@ drawn plugins/translate_ext.rs const LANGUAGES
 drawn plugins/translate_plus.rs const LANGUAGES
 drawn ui/audit_spec.rs const LOCALES
 drawn ui/billing_address.rs const BILLING_COUNTRIES
-drawn ui/billing_address.rs const CA_PROVINCES
-drawn ui/billing_address.rs const POSTAL_EXEMPT_COUNTRIES
-drawn ui/billing_address.rs const US_STATES
 drawn ui/boost_page.rs const FAQ
 drawn ui/boost_page.rs const RECOGNIZED
 drawn ui/boost_page.rs const TABLE
@@ -372,17 +369,7 @@ hidden crates/dc-state/confusables.rs *
 hidden crates/dc-state/display_name_styles.rs fn face
 
 # Gravecord's own texts.
-own net/song_spotlight.rs *
-own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
-own ui/checkpoint_data.rs *
-own ui/server_members.rs let plural
-own ui/login.rs .notice#1
-own ui/server_audit.rs fn calendar
-own ui/settings/render.rs const NOISE_DESCRIPTION
-own ui/shop/game_servers.rs let price_line
 own ui/voice_panel/rtc_debug.rs *
-own ui/spotify_card.rs fn length
-own updater/notes.rs fn notes_for_display
 
 # Work of its own, in other hands.
 
@@ -577,3 +564,34 @@ hidden plugins/custom_timestamps.rs long
 hidden plugins/custom_timestamps.rs let am_upper
 drawn ui/plugin_hooks/plugin_commands.rs Command.description
 drawn ui/plugin_hooks/more_commands.rs command
+
+# Data: names, codes and ids that stay as they are, and texts written for people outside the client.
+hidden plugins/registry.rs Def.authors
+hidden plugins/registry.rs Def.id
+hidden plugins/registry.rs Def.name
+hidden plugins/registry.rs Lit::Str
+hidden plugins/registry.rs Text.default
+hidden plugins/registry.rs const SHOWN_WHEN
+hidden ui/settings/phone_countries.rs Country.alpha2
+hidden ui/feedback.rs problem#0
+hidden ui/feedback.rs Problem.value
+hidden intl.rs fn primary_stack
+# Checkpoint's texts stand here in English and Turkish, the official catalog withholds them.
+hidden ui/checkpoint_data.rs fn left_out
+# What a file does wrong: the log.
+hidden crates/dc-clips/mp4.rs bad
+# Patterns of dates, per language.
+hidden ui/timestamps.rs fn calendar
+hidden ui/timestamps.rs fn long_token
+hidden ui/timestamps.rs const ENGLISH
+# Names and codes of places and months, the same in every language or looked up by their code.
+hidden ui/billing_address.rs const US_STATES
+hidden ui/billing_address.rs const CA_PROVINCES
+hidden ui/billing_address.rs const POSTAL_EXEMPT_COUNTRIES
+hidden ui/shop/deals.rs const MONTHS
+# The voice debug panel is for reports, it stays English.
+hidden ui/voice_panel/rtc_debug.rs const STATS_LABELS
+hidden ui/voice_panel/rtc_debug.rs const SCREENSHARE_PAIRED
+hidden ui/voice_panel/rtc_debug.rs const VIDEOHOOK_BACKENDS
+hidden ui/voice_panel/rtc_debug.rs const SIMULCAST_OPTIONS
+hidden ui/voice_panel/rtc_debug.rs const UNITS

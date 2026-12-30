@@ -1080,7 +1080,7 @@ fn error_overlay_detail(reason: &str) -> String {
         && let Some(codec) = rest.split(')').next()
         && !codec.is_empty()
     {
-        return format!("Unsupported video codec ({codec}).");
+        return dc_intl::msg!("video.unsupported-codec", codec = codec);
     }
     if reason.starts_with("unsupported")
         || reason.starts_with("container")
@@ -1089,11 +1089,11 @@ fn error_overlay_detail(reason: &str) -> String {
         || reason.starts_with("MKV")
         || reason.starts_with("timing")
     {
-        "This video format is not supported or the file is corrupt.".to_owned()
+        dc_intl::tr("This video format is not supported or the file is corrupt.").to_owned()
     } else if reason.starts_with("decoder") {
-        "Unable to decode this video stream.".to_owned()
+        dc_intl::tr("Unable to decode this video stream.").to_owned()
     } else {
-        "Could not load the video file.".to_owned()
+        dc_intl::tr("Could not load the video file.").to_owned()
     }
 }
 

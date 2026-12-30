@@ -437,23 +437,26 @@ mod tests {
         assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
     }
 
-    /// gravecord's own texts have a message too (`crates/dc-intl/data/own`). `tests/intl/later.txt` lists the files that
-    /// still hold some without one; it only gets shorter.
+    /// gravecord's own texts have a message too (`crates/dc-intl/data/own`). `tests/intl/unread.txt` lists the ones that
+    /// have none because nobody reads them in the client: a file, a tab and the text with its
+    /// line breaks as `\n`.
     #[test]
     fn every_own_text_has_a_message() {
         let (sources, rules, catalog) = (sources(), rules(), scan::Catalog::read());
         let tests = scan::test_files(&sources);
-        let later: std::collections::BTreeSet<&str> =
-            include_str!("../../tests/intl/later.txt").lines().filter(|line| !line.starts_with('#')).collect();
-        let mut open = std::collections::BTreeSet::new();
+        let unread: std::collections::BTreeSet<&str> =
+            include_str!("../../tests/intl/unread.txt").lines().filter(|line| !line.starts_with('#')).collect();
+        let mut seen = std::collections::BTreeSet::new();
         let mut found = Vec::new();
         for (file, source) in sources.iter().filter(|(file, _)| !tests.contains(*file)) {
             for text in scan::untranslated(file, source, &rules, &catalog) {
                 if text.kind != scan::Kind::Own {
                     continue;
                 }
-                open.insert(file.as_str());
-                if !later.contains(file.as_str()) {
+                let line = format!("{file}\t{}", text.literal.text.replace('\\', r"\\").replace('\r', "").replace('\n', r"\n"));
+                if unread.contains(line.as_str()) {
+                    seen.insert(line);
+                } else {
                     found.push(format!("{file}:{} [{}] {:?}", text.literal.line, text.literal.place.name(), text.literal.text));
                 }
             }
@@ -461,10 +464,10 @@ mod tests {
         assert!(
             found.is_empty(),
             "give each a line in every file of crates/dc-intl/data/own and look it up with dc_intl::tr or dc_intl::t, or \
-             say in tests/intl/places.txt why nobody reads it: {found:#?}"
+             say in tests/intl/places.txt or unread.txt that nobody reads it: {found:#?}"
         );
-        let done: Vec<&&str> = later.iter().filter(|file| !open.contains(**file)).collect();
-        assert!(done.is_empty(), "nothing is left in these, take them out of tests/intl/later.txt: {done:#?}");
+        let gone: Vec<&&str> = unread.iter().filter(|line| !seen.contains(**line)).collect();
+        assert!(gone.is_empty(), "these are not in the code any more, take them out of tests/intl/unread.txt: {gone:#?}");
     }
 
     /// An own message is looked up by its key, or by its English text where no official message reads the same.

@@ -69,7 +69,7 @@ fn format_codec_backend(codec: &str, implementation: Option<&str>) -> Option<Str
 
 fn format_packet_loss_pct(transferred: u64, lost: u64) -> Option<String> {
     let total = transferred.saturating_add(lost);
-    (total > 0).then(|| format!("Loss: {:.1}%", (lost as f64) * 100.0 / (total as f64)))
+    (total > 0).then(|| dc_intl::msg!("stream-stats.loss", percent = format!("{:.1}", (lost as f64) * 100.0 / (total as f64))))
 }
 
 /// Real live telemetry lines for `voice_and_video_stream_info_overlay` (module 158935 `rg`).
@@ -106,7 +106,7 @@ fn stream_info_overlay_lines(
                     lines.push(format_bitrate_bps(bps));
                 }
                 if let Some(rate) = stream.outbound_loss_rate {
-                    lines.push(format!("Loss: {rate:.1}%"));
+                    lines.push(dc_intl::msg!("stream-stats.loss", percent = format!("{rate:.1}")));
                 } else if let Some(line) =
                     format_packet_loss_pct(video.packets_sent, video.packets_lost)
                 {

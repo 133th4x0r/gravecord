@@ -2002,11 +2002,11 @@ impl Root {
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
             .child(member(dc_intl::tr("Mallow"), "--role-sky-blue"))
-            .child(group("Admins - 3"))
+            .child(group(dc_intl::tr("Admins - 3")))
             .child(member(dc_intl::tr("Phibi"), "--role-magenta"))
             .child(own)
             .child(member(dc_intl::tr("Locke"), "--role-magenta"))
-            .child(group("Online - 12"))
+            .child(group(dc_intl::tr("Online - 12")))
             .child(member(dc_intl::tr("Boom"), "--role-light-green"))
             .child(member(dc_intl::tr("Cherry"), "--role-light-green"))
     }

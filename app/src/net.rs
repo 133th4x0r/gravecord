@@ -5688,9 +5688,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         .await;
                     let bytes = match (fetched, native.is_some()) {
                         (Ok(dc_http::LimitedGet::Body(bytes)), _) => Ok(bytes),
-                        (Ok(dc_http::LimitedGet::TooLarge), _) => Err(zip::TOO_LARGE.to_owned()),
+                        (Ok(dc_http::LimitedGet::TooLarge), _) => Err(dc_intl::tr(zip::TOO_LARGE).to_owned()),
                         (Ok(dc_http::LimitedGet::Status(status, reason)), true) => {
-                            Err(format!("Fetch failed: {status} {reason}"))
+                            Err(dc_intl::msg!("zip.fetch-failed", status = status, reason = reason))
                         }
                         (Ok(dc_http::LimitedGet::Status(..)), false) => {
                             Err(dc_intl::tr("Could not fetch ZIP.").to_owned())
@@ -5700,7 +5700,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let parsed = match bytes {
                         Ok(bytes) => tokio::task::spawn_blocking(move || zip::parse(&bytes))
                             .await
-                            .unwrap_or_else(|_| Err("Failed to preview ZIP.".to_owned())),
+                            .unwrap_or_else(|_| Err(dc_intl::tr("Failed to preview ZIP.").to_owned())),
                         Err(message) => Err(message),
                     };
                     match parsed {
@@ -6946,11 +6946,11 @@ async fn clip_upload(
         slot["upload_url"].as_str(),
         slot["upload_filename"].as_str(),
     ) else {
-        return failed(Some("Discord did not return an upload slot."));
+        return failed(Some(dc_intl::tr("Discord did not return an upload slot.")));
     };
     if let Err(error) = client.put_upload(url, bytes).await {
         warn!("clip upload failed: {error}");
-        return failed(Some("Upload failed."));
+        return failed(Some(dc_intl::tr("Upload failed.")));
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -6974,9 +6974,9 @@ async fn clip_upload(
             // GAP: the original converts the file with FFmpeg and tries again on "not a valid clip"; there is no
             // FFmpeg here, so that answer ends with the original's own word for a file it cannot use.
             if crate::plugins::clip_upload::not_a_valid_clip(&body) {
-                failed(Some(
+                failed(Some(dc_intl::tr(
                     "This file is not compatible. Use an MP4 clip with H.264 video and AAC audio.",
-                ))
+                )))
             } else {
                 failed(None)
             }
@@ -7021,16 +7021,13 @@ async fn clone_sticker(
             }
             Ok(dc_http::LimitedGet::TooLarge) => size /= 2,
             Ok(dc_http::LimitedGet::Status(status, _)) => {
-                return failed(format!("Failed to fetch {url}: {status}"));
+                return failed(dc_intl::msg!("sticker.fetch-failed", url = url, status = status));
             }
             Err(error) => return failed(error.to_string()),
         }
     }
     let Some(file) = file else {
-        return failed(format!(
-            "Failed to fetch sticker within size limit of {}KiB",
-            MAX_BYTES / 1024
-        ));
+        return failed(dc_intl::msg!("sticker.too-big", size = MAX_BYTES / 1024));
     };
     let file_type = match format {
         4 => "image/gif",
@@ -7989,7 +7986,7 @@ async fn add_attachments(
             let msg = body["message"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("Failed to update message attachments ({status})."));
+                .unwrap_or_else(|| dc_intl::msg!("attachments.update-failed", status = status));
             json!({"ok": false, "message": msg})
         }
         Err(error) => {

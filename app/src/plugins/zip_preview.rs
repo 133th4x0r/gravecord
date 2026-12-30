@@ -273,7 +273,7 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>, usize)>, String> {
         };
         inflated += content.len();
         if inflated > MAX_INFLATED_BYTES {
-            return Err(TOO_LARGE.to_owned());
+            return Err(dc_intl::tr(TOO_LARGE).to_owned());
         }
         let size = if wanted { content.len() } else { size };
         match files.iter_mut().find(|(known, _, _)| *known == name) {

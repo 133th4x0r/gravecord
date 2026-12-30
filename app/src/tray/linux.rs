@@ -161,7 +161,7 @@ impl ksni::Tray for Item {
     fn menu(&self) -> Vec<KsniItem<Self>> {
         let mut menu: Vec<KsniItem<Self>> = vec![
             StandardItem {
-                label: "Open gravecord".into(),
+                label: dc_intl::tr("Open gravecord").into(),
                 activate: Box::new(|item: &mut Self| item.send(Action::Show)),
                 ..Default::default()
             }

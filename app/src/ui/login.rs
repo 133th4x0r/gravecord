@@ -3042,7 +3042,7 @@ impl Render for LoginView {
             Dialog::PhoneVerification => {
                 let note = self.notice(
                     "phone-verification",
-                    "Verify your account",
+                    dc_intl::tr("Verify your account"),
                     div()
                         .child(dc_intl::tr("This account asks for a phone verification. Sign in with the QR code on the page's right side instead."))
                         .into_any_element(),
@@ -3054,7 +3054,7 @@ impl Render for LoginView {
             Dialog::Suspended => {
                 let note = self.notice(
                     "suspended",
-                    "Account Suspended",
+                    dc_intl::tr("Account Suspended"),
                     div()
                         .child(dc_intl::tr("This account is suspended. Its standing page is on discord.com."))
                         .into_any_element(),

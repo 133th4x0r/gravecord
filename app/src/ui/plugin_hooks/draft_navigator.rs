@@ -274,13 +274,9 @@ impl Root {
         let total = all.len();
         let results = filter_drafts(all, &query);
         let count_text = if query.trim().is_empty() {
-            format!("{total} {}", if total == 1 { "draft" } else { "drafts" })
+            dc_intl::msg!("plugin.draft-navigator.count", total = total)
         } else {
-            format!(
-                "{} of {total} {}",
-                results.len(),
-                if total == 1 { "draft" } else { "drafts" }
-            )
+            dc_intl::msg!("plugin.draft-navigator.found", shown = results.len(), total = total)
         };
         let rows: Vec<AnyElement> = results
             .iter()

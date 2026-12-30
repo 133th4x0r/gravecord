@@ -488,10 +488,7 @@ fn check_rule(rule: &AutoRule, others: &[AutoRule]) -> Result<(), String> {
         .filter(|other| other.id != rule.id && other.trigger_type == rule.trigger_type)
         .count();
     if same_kind > spec.per_guild {
-        return Err(format!(
-            "You have exceeded the maximum number of rules of type {}",
-            rule.trigger_type
-        ));
+        return Err(dc_intl::msg!("automod.too-many-rules", kind = rule.trigger_type));
     }
     if rule
         .actions
@@ -499,12 +496,12 @@ fn check_rule(rule: &AutoRule, others: &[AutoRule]) -> Result<(), String> {
         .any(|action| !spec.actions.contains(&action_kind(action)))
     {
         return Err(
-            "You have provided an action that is not available for this trigger type".into(),
+            dc_intl::tr("You have provided an action that is not available for this trigger type").into(),
         );
     }
     if rule.event_type != spec.event {
         return Err(
-            "You have provided an event type that is not available for this trigger type".into(),
+            dc_intl::tr("You have provided an event type that is not available for this trigger type").into(),
         );
     }
     if rule.trigger_type == MENTION_SPAM {

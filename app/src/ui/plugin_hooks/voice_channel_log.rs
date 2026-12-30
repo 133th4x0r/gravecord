@@ -366,7 +366,7 @@ impl Root {
         };
         let spec = modal::Spec {
             id: "voice-channel-log",
-            title: format!("{name} logs").into(),
+            title: dc_intl::msg!("plugin.voice-channel-log.title", name = name).into(),
             subtitle: None,
             body: Some(body.into_any_element()),
             buttons: vec![modal::button(

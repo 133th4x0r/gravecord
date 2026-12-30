@@ -1785,9 +1785,10 @@ impl Root {
                 div()
                     .text_size(px(12.))
                     .text_color(color("--text-muted"))
-                    .child(format!(
-                        "{}° · {}% mix",
-                        theme.gradient_angle, theme.base_mix
+                    .child(dc_intl::msg!(
+                        "forward.theme-mix",
+                        angle = theme.gradient_angle,
+                        percent = theme.base_mix
                     )),
             )
             .into_any_element()

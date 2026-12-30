@@ -188,8 +188,8 @@ impl State {
                 Action::Acknowledgements,
             )),
             None,
-            Some(MenuItem::action("Restart gravecord", Action::Restart)),
-            Some(MenuItem::action("Quit gravecord", Action::Quit)),
+            Some(MenuItem::action(dc_intl::tr("Restart gravecord"), Action::Restart)),
+            Some(MenuItem::action(dc_intl::tr("Quit gravecord"), Action::Quit)),
         ]);
         items
     }

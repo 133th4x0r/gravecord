@@ -461,7 +461,7 @@ impl Global {
             Self::Here => dc_intl::t("OE6mOz"),
             Self::Game => dc_intl::t("1kR88y"),
             Self::Time => dc_intl::t("V6L3TV"),
-            Self::Someone => "Mention someone randomly.",
+            Self::Someone => dc_intl::tr("Mention someone randomly."),
         }
     }
 }
