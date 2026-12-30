@@ -561,6 +561,7 @@ impl Root {
         part.next("videos and frame buffers");
         self.release_idle_paused_videos(false, cx);
         let now = Instant::now();
+        self.wallpaper.release_rested(now);
         if !super::memory_release::effective_shown() {
             self.suspend_hidden_nameplates(now, cx);
             self.suspend_hidden_gif_loops(now, cx);

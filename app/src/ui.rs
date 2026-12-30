@@ -590,6 +590,7 @@ mod voice_sounds;
 mod voice_user_popout;
 mod voice_video;
 mod voice_view;
+mod wallpaper;
 mod web_presence;
 
 use motion::Transitions as _;
@@ -2132,6 +2133,8 @@ pub struct Root {
     profile_fetches: profile_fetch::ProfileFetches,
     inline_videos: Rc<RefCell<inline_video::Cache>>,
     gif_tiles: Rc<RefCell<gif_tiles::Cache>>,
+    /// The animated wallpaper of a CSS theme (`wallpaper.rs`).
+    wallpaper: wallpaper::Player,
     /// The super reaction effects that play (`burst_effects.rs`).
     burst_playing: Rc<RefCell<burst_effects::Playing>>,
     video_hub: Rc<RefCell<video_player::VideoHub>>,
@@ -3162,6 +3165,7 @@ impl Root {
             this.release_videos(cx);
             this.release_gif_tiles(cx);
             this.release_call_background(cx);
+            this.stop_wallpaper(None, cx);
         })
         .detach();
         audio_menu::restore_audio_prefs();
@@ -3205,6 +3209,7 @@ impl Root {
             profile_fetches: Default::default(),
             inline_videos: Default::default(),
             gif_tiles: Default::default(),
+            wallpaper: Default::default(),
             burst_playing: Default::default(),
             video_hub: Rc::new(RefCell::new(video_player::VideoHub::new())),
             fetch_failures: HashMap::new(),
@@ -24042,7 +24047,7 @@ impl Render for Root {
             })
             .children({
                 let size = window.viewport_size();
-                self.theme_backdrop(f32::from(size.width), f32::from(size.height))
+                self.theme_backdrop(f32::from(size.width), f32::from(size.height), window, cx)
             })
             // Any mouse press ends keyboard mode (module 203480 listens on the window). The listener above is tied
             // to this element's hitbox, which a layer that takes the mouse (User Settings, a dialog) covers: a press

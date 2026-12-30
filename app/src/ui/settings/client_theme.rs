@@ -15,7 +15,7 @@ use crate::ui::{set_theme, theme};
 use dc_tokens::Theme;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, Rgba,
-    SharedString, StatefulInteractiveElement, Styled, div, img, prelude::*, px, rgba,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, img, prelude::*, px, rgba,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -1626,8 +1626,14 @@ impl Root {
     }
 
     /// The gradient or CSS theme wallpaper behind the app, painted first in the window.
-    pub(in crate::ui) fn theme_backdrop(&self, width: f32, height: f32) -> Option<AnyElement> {
-        if let Some(bg) = crate::themes::backdrop_image(theme()) {
+    pub(in crate::ui) fn theme_backdrop(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(bg) = self.playing_backdrop(window, cx) {
             let mut backdrop = div()
                 .absolute()
                 .top_0()

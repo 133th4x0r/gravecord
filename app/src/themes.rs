@@ -257,7 +257,9 @@ struct BackdropCache {
     generation: u64,
     base_theme: Theme,
     source: BackdropSource,
+    /// The picture on show: the wallpaper's own, or while it plays the last frame of `animation`, which is transient.
     image: Option<Arc<RenderImage>>,
+    animation: Option<Arc<AnimatedPicture>>,
 }
 
 #[derive(PartialEq)]
@@ -292,6 +294,8 @@ pub struct Backdrop {
     pub image: Arc<RenderImage>,
     pub opacity: f32,
     pub shading: Option<u32>,
+    /// What plays in place of `image`, when its file has more than one frame.
+    pub animation: Option<Arc<AnimatedPicture>>,
 }
 
 struct ThemeRuntime {
@@ -1902,14 +1906,15 @@ pub fn backdrop_image(base_theme: Theme) -> Option<Backdrop> {
         return None;
     }
     let generation = rt.compiled.as_ref().map_or(0, |c| c.generation);
-    let shown = |image: &Arc<RenderImage>| Backdrop {
+    let shown = |image: &Arc<RenderImage>, animation: &Option<Arc<AnimatedPicture>>| Backdrop {
         image: image.clone(),
         opacity: bg.opacity,
         shading: bg.shading,
+        animation: animation.clone(),
     };
     if let Some(cache) = &mut rt.backdrop_cache {
         if cache.generation == generation && cache.base_theme == base_theme {
-            return cache.image.as_ref().map(shown);
+            return cache.image.as_ref().map(|image| shown(image, &cache.animation));
         }
         // Once per compile: a picture drawn before is kept when this compile draws the same one.
         if let Some(image) = &cache.image
@@ -1917,14 +1922,22 @@ pub fn backdrop_image(base_theme: Theme) -> Option<Backdrop> {
         {
             cache.generation = generation;
             cache.base_theme = base_theme;
-            return Some(shown(image));
+            return Some(shown(image, &cache.animation));
         }
     }
 
+    let mut animation = None;
     let image = if let Some(ref url) = bg.image_url {
         cached_bg_path(url)
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| build_wallpaper_render_image(&bytes, bg.blur_px))
+            .and_then(|path| Some((std::fs::read(&path).ok()?, path)))
+            .and_then(|(bytes, path)| {
+                let image = build_wallpaper_render_image(&bytes, bg.blur_px)?;
+                // Blurring every frame costs too much: a blurred wallpaper stays still.
+                if !blurs(bg.blur_px) {
+                    animation = AnimatedPicture::read(&bytes, path, &image).map(Arc::new);
+                }
+                Some(image)
+            })
     } else {
         bg.gradient.as_ref().and_then(build_gradient_render_image::<256>)
     };
@@ -1934,8 +1947,66 @@ pub fn backdrop_image(base_theme: Theme) -> Option<Backdrop> {
         base_theme,
         source,
         image: image.clone(),
+        animation: animation.clone(),
     });
-    image.as_ref().map(shown)
+    image.as_ref().map(|image| shown(image, &animation))
+}
+
+/// Puts a frame of `animation` (BGRA) on show as the wallpaper. Returns the picture it takes the place of and its own:
+/// one image from frame to frame, so its pixels go over the old ones. `None` when the wallpaper is another by now.
+pub(crate) fn show_backdrop_frame(
+    animation: &Arc<AnimatedPicture>,
+    frame: image::RgbaImage,
+) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
+    let mut rt = lock_rt();
+    let cache = rt.backdrop_cache.as_mut()?;
+    if !cache.animation.as_ref().is_some_and(|on_show| Arc::ptr_eq(on_show, animation)) {
+        return None;
+    }
+    let old = cache.image.take()?;
+    let frame = vec![image::Frame::new(frame)];
+    let new = Arc::new(if old.is_transient() {
+        old.succeed(frame)
+    } else {
+        RenderImage::new(frame).transient()
+    });
+    cache.image = Some(new.clone());
+    Some((old, new))
+}
+
+/// Lets go of the frame on show: the next [`backdrop_image`] is the still picture again.
+pub(crate) fn still_backdrop() {
+    lock_rt().backdrop_cache = None;
+}
+
+/// The most pixels a frame of an animated wallpaper may have; a larger one stays still. While it plays, its decoder
+/// holds a frame of the file's own size or two, 15 MB each at this size.
+const MAX_ANIMATED_PIXELS: u64 = 2560 * 1440;
+
+/// A wallpaper file with more than one frame, for its player (`ui::wallpaper`).
+#[derive(Debug)]
+pub struct AnimatedPicture {
+    pub file: PathBuf,
+    /// The size of the still picture, which the frames are scaled to.
+    pub size: (u32, u32),
+}
+
+impl AnimatedPicture {
+    fn read(bytes: &[u8], file: PathBuf, still: &RenderImage) -> Option<Self> {
+        if crate::ui::gif_tiles::frame_count(bytes)? < 2 {
+            return None;
+        }
+        let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        let size = still.size(0);
+        (u64::from(width) * u64::from(height) <= MAX_ANIMATED_PIXELS).then_some(Self {
+            file,
+            size: (size.width.0 as u32, size.height.0 as u32),
+        })
+    }
 }
 
 /// Only explicit HTTPS raster backgrounds enter the existing public
@@ -2005,6 +2076,10 @@ fn home_image(bytes: &[u8], contain: bool) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(tile)])))
 }
 
+fn blurs(blur_px: f32) -> bool {
+    blur_px > 0.5
+}
+
 fn build_wallpaper_render_image(bytes: &[u8], blur_px: f32) -> Option<Arc<RenderImage>> {
     let img = image::load_from_memory(bytes).ok()?;
     // Keep GPU/RAM footprint lean: cap wallpaper to 1920x1080
@@ -2014,7 +2089,7 @@ fn build_wallpaper_render_image(bytes: &[u8], blur_px: f32) -> Option<Arc<Render
         img
     };
     let mut rgba = img.to_rgba8();
-    if blur_px > 0.5 {
+    if blurs(blur_px) {
         // Scale down slightly before Gaussian blur for crisp, instant real-time blur!
         let small_w = (rgba.width() / 2).max(16);
         let small_h = (rgba.height() / 2).max(16);

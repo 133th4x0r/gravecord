@@ -409,6 +409,21 @@ pub async fn run(
                 let state = cx.update(|cx| root.read(cx).call_background_status());
                 let _ = writeln!(output, "call background: {state}");
             }
+            // `wallpaper state`: what the animated wallpaper does, its frames so far and the pictures in the atlas.
+            ["wallpaper", "state"] => {
+                let state = cx.update(|cx| {
+                    let (textures, pictures) = cx.atlas_usage();
+                    format!(
+                        "{} textures={}/{} pictures={}/{}",
+                        root.read(cx).wallpaper_status(),
+                        textures.count,
+                        textures.bytes,
+                        pictures.count,
+                        pictures.bytes,
+                    )
+                });
+                let _ = writeln!(output, "wallpaper: {state}");
+            }
             ["inventory", "state"] => {
                 let state = cx.update(|cx| root.read(cx).inventory_status());
                 let _ = writeln!(output, "inventory: {state}");
