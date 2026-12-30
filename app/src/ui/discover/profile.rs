@@ -7,6 +7,7 @@
 //!
 //! The Join button is `joinGuild` with `lurker: true` (module 449054 `Z2`), the request a card click sends: it is an
 //! account write, and a harness run refuses it centrally.
+use dc_state::local_time::ToLocal as _;
 use super::data::{self, GuildCard};
 use super::text;
 use crate::parity::Parity;
@@ -150,7 +151,7 @@ pub(in crate::ui) fn established(guild: u64) -> String {
     let millis = (guild >> 22) + DISCORD_EPOCH_MS;
     chrono::DateTime::from_timestamp_millis(millis as i64)
         .map(|time| {
-            time.with_timezone(&chrono::Local)
+            time.to_local()
                 .format("%b %Y")
                 .to_string()
         })

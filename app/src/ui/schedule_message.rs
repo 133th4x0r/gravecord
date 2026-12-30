@@ -9,6 +9,7 @@
 #[cfg(all(test, feature = "capture"))]
 mod window_tests;
 
+use dc_state::local_time::ToLocal as _;
 use super::guild_events::{field_label, pickers, schedule as times};
 use super::modal::{self, Tone};
 use super::saved::ToastIcon;
@@ -46,7 +47,7 @@ enum Field {
 fn snowflake_created_local(id: Id) -> Option<NaiveDateTime> {
     let ms = ((id >> 22) as i64).checked_add(1_420_070_400_000)?;
     chrono::DateTime::from_timestamp_millis(ms)
-        .map(|dt| dt.with_timezone(&chrono::Local).naive_local())
+        .map(|dt| dt.to_local().naive_local())
 }
 
 /// The open modal (`896455` create schedule, or `23395` update scheduled message when `editing_id.is_some()`).
@@ -143,7 +144,7 @@ fn now() -> NaiveDateTime {
     {
         return fixed;
     }
-    chrono::Local::now().naive_local()
+    dc_state::local_time::local_now().naive_local()
 }
 
 /// A 40px field box: 1px `--input-border-default`, or the 2px active ring (drawn inside the box) when it has focus.

@@ -160,7 +160,7 @@ impl Root {
     /// Card section offering Moment.js format inputs, live previews, and a reset button.
     pub(in crate::ui) fn custom_timestamps_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let fmts = formats();
-        let now = Local::now();
+        let now = dc_state::local_time::local_now();
         let samples = [
             ("Today", now),
             ("Yesterday", now - Duration::days(1)),

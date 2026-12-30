@@ -5,6 +5,7 @@
 //! result. Not drawn: the Commands tag (it needs the app's command index), the premium ticket, and the app's own page
 //! behind Manage.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::ui::settings::client_theme::solid;
 use dc_state::Id;
@@ -210,7 +211,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                at.with_timezone(&chrono::Local)
+                at.to_local()
                     .format("%b %-d, %Y")
                     .to_string()
             })
@@ -400,7 +401,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                at.with_timezone(&chrono::Local)
+                at.to_local()
                     .format("%b %-d, %Y")
                     .to_string()
             })

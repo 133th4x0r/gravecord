@@ -7,6 +7,7 @@
 //! Communities cards do. Not here yet: the skeleton while the answer is out (`tE`, shown only when the game has a
 //! website), the scroller's edge fade, the card's 4px lift on hover, smooth scrolling, and the way back to the
 //! profile when the channel is left (`setGameProfilePendingReturn`).
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color};
 use dc_state::Id;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, img, prelude::*, px};
@@ -289,7 +290,7 @@ fn aspect(media: &Picture) -> f64 {
 fn long_date(timestamp: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .map(|time| {
-            time.with_timezone(&chrono::Local)
+            time.to_local()
                 .format("%B %-d, %Y")
                 .to_string()
         })

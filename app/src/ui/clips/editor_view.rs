@@ -1,5 +1,6 @@
 //! What the editor draws (stylesheets YPRx7I, wUYaqe, RHyl8o, wRblFq, 6t5fy-, XKaV_y, hNFXXu, NVxEwq, AH5XKr; modules
 //! 423699 the timeline, 701266 and 657766 the panes).
+use dc_state::local_time::ToLocal as _;
 use super::super::member_avatars::{AvatarOptions, HIDDEN_STATUS, Size as AvatarSize};
 use super::super::{Root, color, icon};
 use super::editor::{
@@ -205,9 +206,9 @@ impl Root {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| model::title(meta));
         let created = chrono::DateTime::from_timestamp_millis(meta.created_at as i64)
-            .map(|time| time.with_timezone(&chrono::Local));
+            .map(|time| time.to_local());
         let date = created
-            .map(|created| when(created, chrono::Local::now()))
+            .map(|created| when(created, dc_state::local_time::local_now()))
             .unwrap_or_default();
         // `metaItem_wRblFq`: a flex row 4 px apart; every item after the first starts with a `--text-muted` "·" whose
         // `margin-inline-end` is `calc(space-4 - 1px)`. `metaLabel_wRblFq` is `body-xs/normal` in `--text-subtle`.

@@ -856,7 +856,7 @@ pub(in crate::ui) fn anonymised_name(name: &str, choice: Option<bool>) -> Option
     if crate::plugins::bypassed() {
         return None;
     }
-    let now = chrono::Local::now();
+    let now = dc_state::local_time::local_now();
     crate::plugins::with(|state| {
         anonymised_name_in(state, name, choice, now, |count| {
             rand::random_range(0..count.max(1))

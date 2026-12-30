@@ -4,6 +4,7 @@
 //! 12px-round cards. Reminders and bookmarks come from `GET /users/@me/saved-messages` (each result carries its
 //! message), mentions from `GET /users/@me/mentions?limit=25&roles=true&everyone=true`.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, avatar_source, color, icon};
 use crate::parity::Parity;
 use dc_state::{Guild, Id, Message};
@@ -1103,7 +1104,7 @@ impl Root {
             .or_else(|| self.images.get(&avatar_source(&message.author).0))
             .cloned();
         let time = if row_kind == MessageRow::Scheduled {
-            super::header_time(message.local_time(), chrono::Local::now())
+            super::header_time(message.local_time(), dc_state::local_time::local_now())
         } else {
             super::settings::prefs::clock(&message.local_time())
         };
@@ -1581,7 +1582,7 @@ impl Root {
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-muted"))
                                             .child(
-                                                chrono::Local::now()
+                                                dc_state::local_time::local_now()
                                                     .format("%-I:%M %p")
                                                     .to_string(),
                                             ),
@@ -1695,7 +1696,7 @@ impl Root {
             dc_intl::tr(message).to_string()
         } else {
             chrono::DateTime::parse_from_rfc3339(&time)
-                .map(|stamp| scheduled_status(stamp.with_timezone(&chrono::Local)))
+                .map(|stamp| scheduled_status(stamp.to_local()))
                 .unwrap_or(time)
         };
         let header = match preview.as_ref() {
@@ -2818,7 +2819,7 @@ impl Root {
     /// The snooze menu under the card's button: its label, the times of the reminder menu and Custom...
     pub(super) fn snooze_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (channel, message, overdue, at) = self.snooze_menu?;
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let item = |id: SharedString, text: &'static str| {
             div()
                 .id(id)

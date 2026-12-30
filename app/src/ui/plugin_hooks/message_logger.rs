@@ -23,6 +23,7 @@
 //! pictures turn grey: a deleted message's emoji, stickers, embed images and animated or video tiles keep their
 //! colour, and a deleted message's spoiler warning its own.
 
+use dc_state::local_time::ToLocal as _;
 use super::super::Root;
 use super::super::dm_profile::Spoiler;
 use super::message_diff::{Part, diff};
@@ -1180,9 +1181,9 @@ impl Root {
         times.extend(history.iter().map(|edit| edit.at));
         let mut contents: Vec<String> = history.iter().map(|edit| edit.content.clone()).collect();
         contents.push(message.content.clone());
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let stamp =
-            |at: DateTime<Utc>| super::super::header_time(at.with_timezone(&chrono::Local), now);
+            |at: DateTime<Utc>| super::super::header_time(at.to_local(), now);
         // `vc-settings-tab-bar` items, as ServerInfo's tabs draw them.
         let tab_item = |key: String, label: String, selected: bool, disabled: bool| {
             div()

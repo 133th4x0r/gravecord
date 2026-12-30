@@ -11,6 +11,7 @@
 //! The Billing page lists them as module 158935 `o9` does: a divider over each row but the first, the row
 //! (`paymentSourceRow_d3LvfJ`: centred, the ends apart, 16px above and below) with the source and an Edit button.
 
+use dc_state::local_time::ToLocal as _;
 use super::client_theme::solid;
 use crate::ui::{Root, color};
 use gpui::{AnyElement, FontWeight, IntoElement, div, img, prelude::*, px};
@@ -246,7 +247,7 @@ impl PaymentSource {
                 let millis = (self.id.parse::<u64>().unwrap_or(0) >> 22) as i64 + 1_420_070_400_000;
                 let date = chrono::DateTime::from_timestamp_millis(millis)
                     .map(|time| {
-                        time.with_timezone(&chrono::Local)
+                        time.to_local()
                             .format("%-m/%-d/%Y")
                             .to_string()
                     })

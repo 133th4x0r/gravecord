@@ -1,5 +1,6 @@
 //! Uploaded image formats, native animation state (619517/652215), and sent-attachment spoiler / sensitive-content
 //! obscuring (`ObscureWrapper`, module 302031 + `880150.css`).
+use dc_state::local_time::ToLocal as _;
 use super::{Root, Side, Tip, color, icon, menu};
 use crate::parity::Parity;
 use dc_state::{Attachment, Id, Message};
@@ -1416,7 +1417,7 @@ pub(crate) fn clip_overflow_label(extra: usize) -> String {
 fn format_clip_date(raw: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(raw)
         .map(|dt| {
-            dt.with_timezone(&chrono::Local)
+            dt.to_local()
                 .format("%b %-d, %Y")
                 .to_string()
         })

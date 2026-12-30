@@ -432,7 +432,7 @@ pub(super) fn stage(many: bool, width: u32, height: u32, viewport: (f32, f32)) -
 fn stamp(message: &Message) -> String {
     let local = message.local_time();
     let clock = super::settings::prefs::clock(&local);
-    if local.date_naive() == chrono::Local::now().date_naive() {
+    if local.date_naive() == dc_state::local_time::local_now().date_naive() {
         clock
     } else {
         format!("{} {clock}", local.format("%-m/%-d/%Y"))

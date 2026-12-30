@@ -4,6 +4,7 @@
 //! `PATCH /users/@me/guilds/settings` `{guilds: {g: {channel_overrides: {c: {...}}}}}` (TRAFFIC/notif, mute).
 //! Measured in `design/dom/menus/notifications-darker-cozy.json` and `mute-submenu-darker-cozy.json`.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color};
 use crate::net::Request;
 use dc_state::Id;
@@ -37,7 +38,7 @@ fn level_label(level: u64) -> &'static str {
 
 /// `j7h4AJ` with `toLocaleString(en-US, {month, day: numeric, hour: numeric, minute: 2-digit})`: `11/8, 4:46 AM`.
 pub(crate) fn muted_until(end: chrono::DateTime<chrono::Utc>) -> String {
-    let local = end.with_timezone(&chrono::Local);
+    let local = end.to_local();
     format!("Muted until {}", local.format("%-m/%-d, %-I:%M %p"))
 }
 

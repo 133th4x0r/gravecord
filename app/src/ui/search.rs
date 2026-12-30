@@ -826,7 +826,7 @@ impl Root {
                             .text_color(color("--text-muted"))
                             .child(super::header_time(
                                 message.local_time(),
-                                chrono::Local::now(),
+                                dc_state::local_time::local_now(),
                             )),
                     ),
             )

@@ -1159,7 +1159,7 @@ impl Root {
         };
         let guild = self.stores.guild(guild_id);
         let member = guild.is_some();
-        let now = chrono::Local::now().naive_local();
+        let now = dc_state::local_time::local_now().naive_local();
         let status = super::guild_events::list::event_status(&event, now, false);
         let creator = event
             .creator_id

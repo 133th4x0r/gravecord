@@ -6,6 +6,7 @@
 //! and 33292); the sizes of the tag and of `OP` are the ones in `design/dom/channel/forum-fixture-posted-darker-cozy.json`
 //! and `pt-activity-feed-collapsed-darker-cozy.json`.
 
+use dc_state::local_time::ToLocal as _;
 use super::sticker_popout::{shell, small_button, text};
 use super::tooltip::{Body, Side, Tip};
 use super::{Root, color, icon};
@@ -203,7 +204,7 @@ pub(super) fn established(guild: Id) -> String {
             dc_intl::t!(
                 "zb2Q56",
                 createdAtDate = date
-                    .with_timezone(&chrono::Local)
+                    .to_local()
                     .format("%b %Y")
                     .to_string()
             )

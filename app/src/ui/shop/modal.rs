@@ -1560,7 +1560,7 @@ impl Root {
                     })),
             );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let chat_time = crate::ui::timestamps::header_time(now, now);
         let chat = chat_shown.then(|| {
             div()

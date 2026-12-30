@@ -14,6 +14,7 @@
 //! experiment is off), `sD` (the All Quests list with its sort and filter popouts), `sM` (its empty states), `sZ`/`sX`
 //! (Claimed Quests) and `H` of module 863705 (the balance pill).
 
+use dc_state::local_time::ToLocal as _;
 use super::discover::{gutter_scrollbar, text};
 use super::motion::{PopKind, PopSide, Popout as _};
 use super::quest_bar::{QuestBarState, progress_badge};
@@ -3533,7 +3534,7 @@ impl Root {
             .and_then(|s| s.claimed_at.as_deref())
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
             .map(|at| {
-                let at = at.with_timezone(&chrono::Local);
+                let at = at.to_local();
                 format!(
                     "{}/{}",
                     chrono::Datelike::month(&at),

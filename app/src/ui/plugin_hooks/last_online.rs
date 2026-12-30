@@ -8,7 +8,7 @@
 use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, color, presence, regions, settings::prefs, timestamps};
 use crate::plugins::State;
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Local};
 use dc_state::{Id, User};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled};
 use std::time::Duration;
@@ -106,7 +106,7 @@ impl Root {
             return None;
         }
         let settings = crate::plugins::with(Settings::read)?;
-        Some((settings, Local.timestamp_millis_opt(at).single()?))
+        Some((settings, dc_state::local_time::local_ms(at)?))
     }
 
     /// `line`, the row's own activity line, or without one when the person was last seen online.
@@ -127,7 +127,7 @@ impl Root {
         }
         let row = presence::activity_row(true, 16.)
             .text_color(color(tint))
-            .child(presence::truncated(settings.text(at, Local::now())));
+            .child(presence::truncated(settings.text(at, dc_state::local_time::local_now())));
         let tip = Tip::body(Body::Text(timestamps::full_time(at).into()), Side::Top)
             .after(timestamps::DELAY_MS);
         Some(
@@ -164,6 +164,7 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone as _;
     use serde_json::json;
 
     #[test]

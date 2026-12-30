@@ -5,6 +5,7 @@
 //! Security Actions confirmation modal (`PUT /guilds/{guildId}/incident-actions`) and
 //! false-alarm dismissal (`POST /guilds/{guildId}/auto-moderation/false-alarm`).
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::net::Request;
 use crate::ui::settings::client_theme::solid;
@@ -158,7 +159,7 @@ fn is_recent_incident(
 }
 
 fn format_local_time(dt: chrono::DateTime<chrono::Utc>) -> String {
-    dt.with_timezone(&chrono::Local)
+    dt.to_local()
         .format("%b %d, %I:%M %p")
         .to_string()
 }
