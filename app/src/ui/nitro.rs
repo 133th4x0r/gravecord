@@ -743,7 +743,7 @@ impl Root {
             if has_trial && !offer_expired(user_offer_trial_expires_at(offer)) {
                 return Some(NitroTermsKind::EligibleTrial {
                     plan_name: dc_intl::tr("Nitro").to_owned(),
-                    duration: "1 month".to_owned(),
+                    duration: dc_intl::format("kridzK", &[("months", dc_intl::Arg::Num(1.))]),
                     price: regular_price,
                 });
             }

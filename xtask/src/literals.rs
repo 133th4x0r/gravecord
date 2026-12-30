@@ -67,7 +67,7 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<()> {
     };
     let rules = scan::Rules::read(&read("places.txt")?, &read("allowed.txt")?);
     let catalog = scan::Catalog::read();
-    let sources = scan::sources(&repo.join("app/src"));
+    let sources = scan::shown_sources(repo);
     let tests = scan::test_files(&sources);
     let found: Vec<scan::Found> = sources
         .iter()

@@ -3400,7 +3400,7 @@ impl Root {
                 );
             }
             menu = menu
-                .child(text(14., 18., 600., "--text-subtle").child(*heading))
+                .child(text(14., 18., 600., "--text-subtle").child(dc_intl::tr(heading)))
                 .child(
                     div()
                         .mt(px(16.))

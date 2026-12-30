@@ -689,11 +689,11 @@ fn action_glyph(kind: u64) -> &'static str {
     }
 }
 
-fn duration_label(seconds: u64) -> Option<&'static str> {
+fn duration_label(seconds: u64) -> Option<SharedString> {
     DURATIONS
         .iter()
         .find(|(value, _)| *value == seconds)
-        .map(|(_, label)| dc_intl::tr(label))
+        .map(|(_, label)| super::message_text::filled(label))
 }
 
 /// `it`'s words and glyph for a rule card.
@@ -3094,7 +3094,7 @@ impl Root {
                         Some(label) => {
                             let (before, bold, after) = super::message_text::split_message(
                                 message,
-                                &[("friendlyDurationString", label.into())],
+                                &[("friendlyDurationString", label.to_string().into())],
                                 "$b",
                             );
                             let range = (before.len(), before.len() + bold.len());
@@ -4753,7 +4753,7 @@ impl Root {
                 dc_intl::tr("Timeout member"),
                 dc_intl::tr("Choose how long you want to timeout a member if they break this rule. Members in timeout are temporarily not allowed to chat, react in text channels, or connect to voice or Stage channels."),
                 self.automod_select(
-                    duration_label(*seconds).map(str::to_owned),
+                    duration_label(*seconds).map(|label| label.to_string()),
                     dc_intl::tr("Choose duration"),
                     *open,
                     cx,
@@ -4806,7 +4806,7 @@ impl Root {
                 } => (
                     DURATIONS
                         .iter()
-                        .map(|(value, label)| (value.to_string(), dc_intl::tr(label).to_owned()))
+                        .map(|(value, label)| (value.to_string(), super::message_text::filled(label).to_string()))
                         .collect(),
                     Some(seconds.to_string()),
                 ),
@@ -5271,8 +5271,8 @@ mod tests {
 
     #[test]
     fn durations_have_their_labels() {
-        assert_eq!(duration_label(60), Some("60 secs"));
-        assert_eq!(duration_label(604800), Some("1 week"));
+        assert_eq!(duration_label(60).as_deref(), Some("60 secs"));
+        assert_eq!(duration_label(604800).as_deref(), Some("1 week"));
         assert_eq!(duration_label(61), None);
     }
 }

@@ -2176,11 +2176,7 @@ impl Root {
                                                                 .text_size(px(16.))
                                                                 .line_height(px(20.))
                                                                 .font_weight(FontWeight(500.))
-                                                                .child(if files == 1 {
-                                                                    "1 file".to_owned()
-                                                                } else {
-                                                                    format!("{files} files")
-                                                                }),
+                                                                .child(dc_intl::format("89ihS8", &[("count", dc_intl::Arg::Num(files as f64))])),
                                                         ),
                                                 ),
                                         )

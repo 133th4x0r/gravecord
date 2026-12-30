@@ -399,7 +399,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn sources() -> BTreeMap<String, String> {
-        scan::sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+        scan::shown_sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
     }
 
     fn rules() -> scan::Rules {
@@ -486,18 +486,27 @@ mod tests {
         assert_eq!(lines("wire.rs", source), [2, 3, 5]);
     }
 
-    /// A literal given to `tr` is a message's whole text, or the lookup finds nothing.
+    /// A literal given to `tr` or to a field's placeholder is a message's whole text, or the lookup finds nothing.
     #[test]
     fn every_literal_given_to_tr_is_a_message() {
         let mut looked_up = 0;
         let mut unknown = Vec::new();
         for (file, source) in sources() {
             for literal in scan::literals(&source) {
-                if !matches!(&literal.place, scan::Place::Call(name, 0) if name == "tr" || name == "dc_intl::tr") {
-                    continue;
-                }
+                let known = match &literal.place {
+                    scan::Place::Call(name, 0) if name == "tr" || name == "dc_intl::tr" => {
+                        dc_intl::keys_of(&literal.text).next().is_some()
+                    }
+                    scan::Place::Call(name, 0) if name.ends_with("set_placeholder_message") => {
+                        dc_intl::keys_of(&literal.text).next().is_some()
+                    }
+                    scan::Place::Call(name, 0) if name.ends_with("set_placeholder_key") => {
+                        dc_intl::has_key(&literal.text)
+                    }
+                    _ => continue,
+                };
                 looked_up += 1;
-                if dc_intl::keys_of(&literal.text).next().is_none() {
+                if !known {
                     unknown.push(format!("{file}:{} {:?}", literal.line, literal.text));
                 }
             }
@@ -594,6 +603,16 @@ mod tests {
             assert_eq!(found(&source), [], "{text}");
         }
         assert_eq!(found("fn view() { text(format!(\"Level {tier}\")); }"), [('b', 1, "Level {tier}".to_owned())]);
+        // One form of a message that counts, also in a table; a unit or a word of the code is not one.
+        for (source, line) in [
+            ("fn votes(count: u64) -> String {\n    format!(\"{count} votes\")\n}\n", 2),
+            ("fn one() -> String {\n    \"1 vote\".to_owned()\n}\n", 2),
+            ("fn guild(name: &str) -> String {\n    format!(\"1 Friend in {name}\")\n}\n", 2),
+        ] {
+            let kinds: Vec<_> = found(source).into_iter().map(|(kind, at, _)| (kind, at)).collect();
+            assert_eq!(kinds, [('b', line)], "{source}");
+        }
+        assert_eq!(found("fn view() { toast(format!(\"{size} KB\")); }"), []);
         // Another sentence between the words of a message is not its value.
         assert_eq!(
             found("fn view() { div().child(\"User lost all of their things and was kicked from the server.\"); }"),

@@ -2473,7 +2473,7 @@ fn list_row_title(
             && let ListFieldKind::Select { options, .. } = field.kind
             && let Some((label, _)) = options.iter().find(|(_, lit)| lit.matches(key_val))
         {
-            return dc_intl::tr(label).to_owned();
+            return crate::ui::message_text::filled(label).to_string();
         }
         if let Some(text) = key_val.as_str()
             && !text.is_empty()

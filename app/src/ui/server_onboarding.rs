@@ -5314,8 +5314,7 @@ impl Root {
             });
             match count {
                 0 => dc_intl::tr("Required").to_owned(),
-                1 => "Required + Assigns at least 1 channel".to_owned(),
-                count => format!("Required + Assigns at least {count} channels"),
+                count => dc_intl::format("0re8T6", &[("count", dc_intl::Arg::Num(count as f64))]),
             }
         } else {
             dc_intl::tr("Required").to_owned()

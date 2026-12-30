@@ -370,6 +370,7 @@ fn english_pattern(skeleton: &str) -> &'static str {
         "yMMM" => "%b %Y",
         "yMMMM" => "%B %Y",
         "MMMd" => "%b %-d",
+        "MMMMd" => "%B %-d",
         "MMM" => "%b",
         "MMMM" => "%B",
         "MMMEd" => "%a, %b %-d",

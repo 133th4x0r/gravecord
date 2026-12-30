@@ -290,11 +290,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
 
 /// Module 107123 and 86376 `p`: "1 Member" or "2 Members" (`zRl6XR`).
 fn member_label(count: u64) -> String {
-    if count == 1 {
-        "1 Member".to_owned()
-    } else {
-        dc_intl::msg!("LM4ufZ", members = data::group_digits(count))
-    }
+    dc_intl::format("zRl6XR", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 impl Root {

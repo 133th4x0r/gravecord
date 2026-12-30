@@ -284,6 +284,18 @@ fn newer_build_messages_fall_back_to_english_in_other_locales() {
 }
 
 #[test]
+fn a_message_that_counts_has_a_form_for_each_choice() {
+    let mut forms = Vec::new();
+    each_form(&mut |key, text| {
+        if key == "XRkuof" {
+            forms.push(text.replace(TEMPLATE_HOLE, "#"));
+        }
+        assert!(key != "laViwx", "a plain message has no forms");
+    });
+    assert_eq!(forms, ["# vote", "# votes"]);
+}
+
+#[test]
 fn a_key_without_a_translation_does_not_count_for_english() {
     let some = Catalog::parse("tr", &[r#"{"laViwx":["Pano"]}"#]).unwrap();
     let some: &'static Catalog = Box::leak(Box::new(some));

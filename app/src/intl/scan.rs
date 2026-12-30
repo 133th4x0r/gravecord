@@ -689,6 +689,8 @@ pub struct Catalog {
     capitals: HashMap<String, Vec<&'static str>>,
     /// Messages with values, by their longest word: what stands around the values, and the key.
     around: HashMap<String, Vec<(Vec<String>, &'static str)>>,
+    /// The forms of messages that count or choose (`# vote`, `# votes`), as [`counted`] writes them.
+    forms: HashMap<String, Vec<&'static str>>,
 }
 
 /// The shortest piece of a message that counts as a part of it.
@@ -725,12 +727,29 @@ impl Catalog {
                 capitals.entry(text.to_uppercase()).or_default().extend(keys);
             }
         }
-        Self { parts, near, plain: whole, capitals, around }
+        let mut forms: HashMap<String, Vec<&'static str>> = HashMap::new();
+        dc_intl::each_form(&mut |key, text| {
+            if let Some(text) = counted(text) {
+                let keys = forms.entry(text).or_default();
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        });
+        Self { parts, near, plain: whole, capitals, around, forms }
+    }
+
+    /// The messages a text is one form of: `1 vote`, `{count} votes`.
+    fn form(&self, literal: &Literal) -> Option<&Vec<&'static str>> {
+        self.forms.get(&counted(&if literal.template { skeleton(&literal.text) } else { literal.text.clone() })?)
     }
 
     /// Whether a text that does not look like words is a message all the same: `{count} players`, `{days}d`,
     /// `new-channel`.
     fn reads(&self, literal: &Literal) -> bool {
+        if self.form(literal).is_some() {
+            return true;
+        }
         let skeleton = if literal.template { skeleton(&literal.text) } else { literal.text.clone() };
         if !skeleton.contains(dc_intl::TEMPLATE_HOLE) {
             let text = skeleton.trim();
@@ -758,7 +777,7 @@ impl Catalog {
                 return Some(first);
             }
         }
-        if let Some(keys) = self.capitals.get(&text) {
+        if let Some(keys) = self.capitals.get(&text).or_else(|| self.form(literal)) {
             return Some(keys.clone());
         }
         // A bullet, or a name and a bullet, before the message.
@@ -807,6 +826,24 @@ fn plain(text: &str) -> String {
         out = out.replace(&pair, &one);
     }
     out
+}
+
+/// `text` with one hole for each number and value, if there is a word of three letters beside it or two words without.
+fn counted(text: &str) -> Option<String> {
+    let hole = dc_intl::TEMPLATE_HOLE;
+    let mut out = String::new();
+    for ch in plain(text).chars() {
+        let ch = if ch.is_ascii_digit() { hole } else { ch };
+        if ch != hole || !out.ends_with(hole) {
+            out.push(ch);
+        }
+    }
+    let told = if out.contains(hole) {
+        out.contains(' ') && words(&out).any(|word| word.chars().count() >= 3)
+    } else {
+        words(&out).count() >= 2
+    };
+    told.then_some(out)
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -1047,6 +1084,20 @@ pub fn misplaced(file: &str, source: &str, rules: &Rules) -> Vec<Literal> {
             !outer.starts_with("dc_intl::") && rules.hides(file, outer)
         })
         .collect()
+}
+
+/// The crates beside the app whose texts it shows.
+const CRATES: [&str; 3] = ["dc-clips", "dc-overlay", "dc-state"];
+
+/// The files of the app, as [`sources`] names them, and of [`CRATES`] as `crates/dc-state/...`.
+pub fn shown_sources(repo: &std::path::Path) -> BTreeMap<String, String> {
+    let mut all = sources(&repo.join("app/src"));
+    for name in CRATES {
+        let folder = format!("crates/{name}");
+        let files = sources(&repo.join(&folder).join("src"));
+        all.extend(files.into_iter().map(|(file, source)| (format!("{folder}/{file}"), source)));
+    }
+    all
 }
 
 /// Every Rust file under `src`, as its path from there with `/`, sorted.

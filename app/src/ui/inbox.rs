@@ -1688,7 +1688,7 @@ impl Root {
             .filter(|(error, _)| *error)
             .map(|(_, message)| message);
         let status = if let Some(message) = error {
-            dc_intl::tr(message).to_string()
+            message.to_owned()
         } else {
             chrono::DateTime::parse_from_rfc3339(&time)
                 .map(|stamp| scheduled_status(stamp.with_timezone(&chrono::Local)))

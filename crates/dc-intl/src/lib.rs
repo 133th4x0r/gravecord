@@ -786,6 +786,56 @@ pub fn each_skeleton(each: &mut dyn FnMut(&'static str, &str)) {
     });
 }
 
+/// Calls `each` with the key of every en-US message that counts or chooses, and its words in each of its forms: `# vote`
+/// and `# votes`, each run of values a [`TEMPLATE_HOLE`].
+pub fn each_form(each: &mut dyn FnMut(&'static str, &str)) {
+    fn names<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
+        for node in nodes {
+            match node {
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    for (name, nodes) in options {
+                        if !out.contains(&&**name) {
+                            out.push(name);
+                        }
+                        names(nodes, out);
+                    }
+                }
+                Node::Tag { children, .. } => names(children, out),
+                _ => {}
+            }
+        }
+    }
+    fn form(nodes: &[Node], chosen: &str, out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => out.push_str(text),
+                Node::Tag { children, .. } => form(children, chosen, out),
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    let named = |name: &str| options.iter().find(|(known, _)| &**known == name);
+                    if let Some((_, nodes)) = named(chosen).or_else(|| named("other")).or(options.last()) {
+                        form(nodes, chosen, out);
+                    }
+                }
+                _ if out.ends_with(TEMPLATE_HOLE) => {}
+                _ => out.push(TEMPLATE_HOLE),
+            }
+        }
+    }
+    en_us().each_message(|key, message| {
+        let mut chosen = Vec::new();
+        names(&message.nodes, &mut chosen);
+        if chosen.is_empty() {
+            return;
+        }
+        let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
+        for name in chosen {
+            let mut text = String::new();
+            form(&message.nodes, name, &mut text);
+            each(key, &text);
+        }
+    });
+}
+
 /// Calls `each` with the key and every piece of plain words of the en-US messages that are more than one text: what
 /// stands before, inside and after their tags, values and choices.
 pub fn each_piece(each: &mut dyn FnMut(&'static str, &str)) {

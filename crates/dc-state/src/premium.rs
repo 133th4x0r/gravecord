@@ -321,9 +321,11 @@ pub fn format_currency(amount: i64, exponent: u32, currency: &str) -> String {
 /// "/ Month", "/ Year" and "every N months" (`CE` in `580630.js`; strings `AbOLNu`, `rS8FA+`, `Qc+9ww`).
 pub fn price_with_interval(price: &str, interval: Interval, count: u32) -> Option<String> {
     match (interval, count) {
-        (Interval::Year, _) => Some(format!("{price} / Year")),
-        (Interval::Month, 1) => Some(format!("{price} / Month")),
-        (Interval::Month, count) if count > 1 => Some(format!("{price} every {count} months")),
+        (Interval::Year, _) => Some(dc_intl::format("rS8FA+", &[("price", price.into())])),
+        (Interval::Month, 1) => Some(dc_intl::format("AbOLNu", &[("price", price.into())])),
+        (Interval::Month, count) if count > 1 => {
+            Some(dc_intl::format("Qc+9ww", &[("price", price.into()), ("intervalCount", dc_intl::Arg::Num(count as f64))]))
+        }
         _ => None,
     }
 }
@@ -577,8 +579,8 @@ fn is_none_plan(plan: u64) -> bool {
 /// `lG6a5x`).
 pub fn tier_display_name(tier: PremiumType) -> Option<&'static str> {
     match tier {
-        PremiumType::Basic => Some("Nitro Basic"),
-        PremiumType::Classic => Some("Nitro Classic"),
+        PremiumType::Basic => Some(dc_intl::t("t9uG/o")),
+        PremiumType::Classic => Some(dc_intl::t("FSOz78")),
         PremiumType::Nitro => Some("Nitro"),
         PremiumType::None => None,
     }

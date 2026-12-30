@@ -143,6 +143,7 @@ pub(super) fn filled(text: &'static str) -> gpui::SharedString {
             msg!("12vFYK", numStickers = 60, numEmojis = 250)
         }
         "Screen share in 1440p/60fps" => msg!("7y2ina", resolution = "1440p", framerate = 60),
+        "No limit" => format("r/IcuP", &[("maxUses", Arg::Num(0.))]),
         "Show 18 more sounds" => format("ji1uNt", &[("count", Arg::Num(18.))]),
         "Hide 18 sounds" => format("0JYT98", &[("count", Arg::Num(18.))]),
         "Country/Region: United States" => msg!("e2t1G5", country = t("7LL+Fw")),
@@ -171,8 +172,17 @@ pub(super) fn filled(text: &'static str) -> gpui::SharedString {
 fn counted(text: &str) -> Option<String> {
     let (count, noun) = text.split_once(' ')?;
     let (key, name) = match noun {
+        "secs" => ("4zv/jq", "secs"),
+        "mins" => ("opVZ9q", "mins"),
+        "minute" => ("iXLF9W", "minutes"),
         "minutes" => ("Gobn4e", "count"),
         "hours" => ("i5nVyC", "count"),
+        "day" | "days" => ("k2UNz+", "days"),
+        "Minutes" => ("ICo9Nk", "count"),
+        "Hours" => ("LnvrA3", "hours"),
+        "Day" => ("jzH70Z", "days"),
+        "use" | "uses" => ("r/IcuP", "maxUses"),
+        "Soundboard Slots" => ("v+MIfo", "numSoundboardSlots"),
         "Boosts" => ("vbAsA7", "numBoostsRequired"),
         _ => return None,
     };
@@ -254,6 +264,18 @@ mod tests {
             "8 hours",
             "24 hours",
             "14 Boosts",
+            "24 Soundboard Slots",
+            "60 secs",
+            "5 mins",
+            "1 minute",
+            "1 day",
+            "7 days",
+            "30 Minutes",
+            "3 Hours",
+            "1 Day",
+            "No limit",
+            "1 use",
+            "100 uses",
             "Settings",
         ] {
             assert_eq!(filled(text), text);

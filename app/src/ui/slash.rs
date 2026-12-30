@@ -258,11 +258,11 @@ pub(super) fn built_in_commands(ctx: CommandScope) -> Vec<Cmd> {
         true,
     );
     duration.choices = vec![
-        hours("60 secs", 60),
-        hours("5 mins", 300),
-        hours("10 mins", 600),
+        hours(&super::message_text::filled("60 secs"), 60),
+        hours(&super::message_text::filled("5 mins"), 300),
+        hours(&super::message_text::filled("10 mins"), 600),
         hours(dc_intl::tr("1 hour"), 3600),
-        hours("1 day", 86400),
+        hours(&super::message_text::filled("1 day"), 86400),
         hours(dc_intl::tr("1 week"), 604800),
     ];
     let mut out = Vec::new();

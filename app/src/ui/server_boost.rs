@@ -690,11 +690,7 @@ impl Root {
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-subtle"))
-                                    .child(if uses == 1 {
-                                        "1 use".to_owned()
-                                    } else {
-                                        format!("{uses} uses")
-                                    }),
+                                    .child(dc_intl::format("MVWOUY", &[("uses", dc_intl::Arg::Num(uses as f64))])),
                             )
                         }),
                 )

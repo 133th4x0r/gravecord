@@ -49,25 +49,13 @@ pub(crate) fn guild_friends_subtitle(
     guild_name: &str,
 ) -> String {
     let key = if fetching { "EtQnZi" } else { "OgMdNS" };
-    if dc_intl::has_key(key) {
-        dc_intl::format(
-            key,
-            &[
-                ("numFriends", Arg::Num(num_friends as f64)),
-                ("guildName", Arg::Str(Cow::Borrowed(guild_name))),
-            ],
-        )
-    } else if fetching {
-        if num_friends == 0 {
-            format!("Friends in {guild_name}")
-        } else {
-            format!("{num_friends}+ Friends in {guild_name}")
-        }
-    } else if num_friends == 1 {
-        format!("1 Friend in {guild_name}")
-    } else {
-        format!("{num_friends} Friends in {guild_name}")
-    }
+    dc_intl::format(
+        key,
+        &[
+            ("numFriends", Arg::Num(num_friends as f64)),
+            ("guildName", Arg::Str(Cow::Borrowed(guild_name))),
+        ],
+    )
 }
 
 /// Module 151203: sorts guild friend rows case-insensitively by `(nick ?? username)`.

@@ -402,11 +402,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .text_color(color("--text-muted"))
                                     // `+YIqQM`.
-                                    .child(if count == 1 {
-                                        "1 clip".to_owned()
-                                    } else {
-                                        format!("{count} clips")
-                                    }),
+                                    .child(dc_intl::format("+YIqQM", &[("count", dc_intl::Arg::Num(count as f64))])),
                             ),
                     ),
             )

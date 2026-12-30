@@ -206,11 +206,7 @@ pub(crate) fn preview_snippet(
         return trimmed.to_owned();
     }
     if attachment_count > 0 {
-        return if attachment_count == 1 {
-            "1 attachment".to_owned()
-        } else {
-            format!("{attachment_count} attachments")
-        };
+        return dc_intl::format("ZJ1tPW", &[("count", dc_intl::Arg::Num(attachment_count as f64))]);
     }
     if embed_count > 0 {
         return if embed_count == 1 {

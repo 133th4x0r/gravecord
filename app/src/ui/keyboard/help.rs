@@ -328,7 +328,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
 /// A cap's width: 6px of padding and a 1px border each side around the text (`key`); an arrow is 10px.
 fn cap_width(window: &mut Window, cap: &Cap) -> f32 {
     14. + match cap {
-        Cap::Text(text) => measure(window, &text.to_uppercase(), 12., 600.),
+        Cap::Text(text) => measure(window, &dc_intl::uppercase(text), 12., 600.),
         Cap::Arrow(_) => 10.,
     }
     .max(0.)
@@ -375,7 +375,7 @@ fn key_cap(cap: &Cap) -> gpui::Div {
             inset: true,
         }]);
     match cap {
-        Cap::Text(text) => base.child(text.to_uppercase()),
+        Cap::Text(text) => base.child(dc_intl::uppercase(text)),
         Cap::Arrow(arrow) => {
             let turn: f32 = match arrow {
                 Arrow::Down => 0.,

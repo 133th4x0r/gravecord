@@ -39,6 +39,7 @@ translates clips_coach_intl
 translates super::message_text::filled
 
 # Keys and the names of their values.
+hidden .set_placeholder_key
 hidden mem_report/linux.rs *
 hidden dc_intl::t
 hidden t!
@@ -293,6 +294,8 @@ drawn ui/shop/featured.rs .insert#1
 drawn ui/slash_rank.rs const FREQUENT_NAME
 drawn ui/status_menu.rs const DURATIONS
 drawn ui/status_menu.rs const STATUS_HINT
+drawn crates/dc-overlay/widgets.rs const ENTRIES
+drawn crates/dc-state/quests.rs const GROUPS
 
 # Names, not texts.
 hidden ui/settings/languages.rs const NAMES
@@ -333,6 +336,9 @@ hidden ui/settings/swatches.rs *
 hidden ui/settings/theme_state.rs let defaults
 hidden apply_store_catalog_response#1
 hidden ui/settings/voice.rs fn stored_name
+hidden crates/dc-clips/recorder.rs const UNKNOWN_SOURCE
+hidden crates/dc-state/confusables.rs *
+hidden crates/dc-state/display_name_styles.rs fn face
 
 # Gravecord's own texts.
 own net/file_upload.rs fn run_upload_batch
@@ -348,6 +354,7 @@ own plugins/review_db.rs fn parse_sender
 own plugins/rich_presence.rs *
 own plugins/tone_indicators.rs const DEFAULT_INDICATORS
 own plugins/voice_channel_log.rs fn describe
+own plugins/message_latency.rs fn format_delta
 own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
 own ui/plugin_hooks/last_online.rs fn text
@@ -373,10 +380,12 @@ own ui/plugin_hooks/scheduled_messages.rs *
 own ui/plugin_hooks/show_badges_in_chat.rs const DISCORD_BADGES
 own ui/plugin_hooks/silent_typing.rs const MENU_CHECKS
 own ui/plugin_hooks/sticker_blocker.rs *
+own ui/plugin_hooks/download_all.rs fn plural
 own ui/server_audit.rs fn calendar
 own ui/settings/render.rs const NOISE_DESCRIPTION
 own ui/shop/game_servers.rs let price_line
 own ui/voice_panel/rtc_debug.rs *
+own ui/spotify_card.rs fn length
 own updater/notes.rs fn notes_for_display
 
 # Work of its own, in other hands.

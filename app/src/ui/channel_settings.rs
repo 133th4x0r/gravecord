@@ -1118,7 +1118,7 @@ impl Root {
             let limit_label = if open.user_limit == 0 {
                 dc_intl::tr("No Limit").to_owned()
             } else {
-                format!("{} users", open.user_limit)
+                dc_intl::format("3uHFUR", &[("num", dc_intl::Arg::Num(open.user_limit as f64))])
             };
             let region_label = rtc_region_label(open.rtc_region.as_deref());
             div()
@@ -1390,7 +1390,7 @@ impl Root {
                     let lbl = if *lim == 0 {
                         dc_intl::tr("No Limit").to_owned()
                     } else {
-                        format!("{lim} users")
+                        dc_intl::format("3uHFUR", &[("num", dc_intl::Arg::Num(*lim as f64))])
                     };
                     (None, *lim, lbl, *lim == open.user_limit)
                 })

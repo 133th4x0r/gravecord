@@ -50,6 +50,33 @@ ui/settings/pages.rs	Control how your game and app activity is shared—what's v
 ui/nitro.rs	Longer messages up to 4000 characters
 ui/settings/server_boost_page.rs	You can Boost this server directly on this page! If you want to Boost a different server, you can find step-by-step instructions in our Help Center.
 # Texts of tables that `ui::message_text::filled` turns into their message where they are drawn.
+plugins/registry.rs	1 Day
+plugins/registry.rs	30 Minutes
+plugins/registry.rs	45 Minutes
+plugins/registry.rs	3 Hours
+plugins/registry.rs	6 Hours
+plugins/registry.rs	12 Hours
+plugins/registry.rs	1 day
+plugins/registry.rs	7 days
+plugins/registry.rs	No limit
+plugins/registry.rs	1 use
+plugins/registry.rs	5 uses
+plugins/registry.rs	10 uses
+plugins/registry.rs	25 uses
+plugins/registry.rs	50 uses
+plugins/registry.rs	100 uses
+ui/boost_page.rs	24 Soundboard Slots
+ui/server_automod.rs	60 secs
+ui/server_automod.rs	5 mins
+ui/server_automod.rs	10 mins
+ui/server_automod.rs	1 day
+ui/server_engagement.rs	1 minute
+ui/settings/pages.rs	1 minute
+ui/settings/render.rs	1 minute
+ui/slash.rs	60 secs
+ui/slash.rs	5 mins
+ui/slash.rs	10 mins
+ui/slash.rs	1 day
 plugins/registry.rs	Suppress @everyone and @here
 plugins/registry.rs	30 minutes
 plugins/registry.rs	72 hours

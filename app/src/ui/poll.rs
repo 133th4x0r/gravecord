@@ -198,11 +198,7 @@ fn look(model: &Model, poll: &Poll, index: usize) -> Look {
 
 /// "{count} vote(s)" (`XRkuof`).
 fn votes_label(count: u64) -> String {
-    if count == 1 {
-        "1 vote".to_owned()
-    } else {
-        format!("{count} votes")
-    }
+    dc_intl::format("XRkuof", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 /// `Easing.inOut(Easing.ease)` of React Native's `Animated` (module 703806: `ease` is `bezier(.42, 0, 1, 1)`), the
