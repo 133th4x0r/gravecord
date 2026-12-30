@@ -910,3 +910,48 @@ fn own_messages_stand_beside_the_official_ones() {
     // Nothing of it is on the heap before it is read.
     assert!(matches!(own("tr").unwrap().entries, Cow::Borrowed(_)));
 }
+
+/// `data/tests/numbers.txt` holds what `Intl.NumberFormat` answers: locale, kind, the input and the text.
+#[test]
+fn numbers_are_written_as_intl_writes_them() {
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for line in include_str!("../data/tests/numbers.txt").lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [code, kind, input, expected] = parts[..] else {
+            panic!("a line of four parts: {line}");
+        };
+        let input: Vec<&str> = input.split(' ').collect();
+        let value = || input[0].parse::<f64>().unwrap();
+        let found = match kind {
+            "count" => count_in(code, input[0].parse().unwrap()),
+            "fixed" => fixed_in(code, value(), input[1].parse().unwrap()),
+            "percent" => percent_in(code, value() * 100., 0),
+            "price" => {
+                let digits: u8 = input[1].parse().unwrap();
+                currency_in(code, input[0].parse().unwrap(), digits.into(), digits, input[2])
+            }
+            "compact" => compact_in(code, value(), None),
+            "duration" => narrow_duration_in(code, input[0].parse().unwrap()),
+            other => panic!("unknown kind {other}"),
+        };
+        count += 1;
+        if found != expected {
+            wrong.push(format!("{code} {kind} {input:?}: {found:?}, not {expected:?}"));
+        }
+    }
+    assert!(count > 3_000);
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Amounts and exponents of a billing answer are not checked before they are shown.
+#[test]
+fn a_price_that_makes_no_sense_is_still_written() {
+    for (amount, exponent) in [(i64::MIN, 40), (i64::MAX, 0), (999, 200), (0, u32::MAX)] {
+        for code in ["en-US", "tr", "nl", "de"] {
+            assert!(currency_in(code, amount, exponent, 2, "USD").contains('$'));
+        }
+    }
+    assert_eq!(currency_in("tr", 999, 2, 2, "ZZZ"), "ZZZ\u{a0}9,99");
+    assert_eq!(count_in("de", i64::MIN), "-9.223.372.036.854.775.808");
+}

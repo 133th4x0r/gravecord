@@ -5870,3 +5870,7 @@ sound.stream-ended = Yayın Bitti
 sound.stream-user-joined = Yayına Kullanıcı Katıldı
 sound.stream-user-left = Yayından Kullanıcı Ayrıldı
 sound.vibing-wumpus = Keyif Yapan Wumpus
+subscription.price-month = {price}/ay
+
+size.kilobytes = {size} KB
+size.megabytes = {size} MB

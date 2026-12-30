@@ -888,19 +888,7 @@ pub(crate) fn normalize_quest_name(quest_name: &str) -> String {
 
 /// Formats an Orbs balance with thousands separators (`toLocaleString`).
 pub(crate) fn format_orbs_balance(balance: u64) -> String {
-    let digits = balance.to_string();
-    let len = digits.len();
-    if len <= 3 {
-        return digits;
-    }
-    let mut out = String::with_capacity(len + (len - 1) / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    dc_intl::count(balance)
 }
 
 /// Formats `"Claim by M/D, H:MM AM/PM"` for completed, unclaimed Quest cards (`getQuestClaimDeadlineText`).

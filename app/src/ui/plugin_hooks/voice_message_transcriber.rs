@@ -1002,7 +1002,7 @@ impl Root {
                     .bg(color("--control-critical-primary-background-default"))
                     .when(empty, |this| this.opacity(0.5).cursor_not_allowed())
                     .when(!empty, |this| this.cursor_pointer())
-                    .child(dc_intl::msg!("plugin.voice-message-transcriber.delete-all-cached-files-mb", format = format!("{:.2}", size as f64 / 1024. / 1024.)))
+                    .child(dc_intl::msg!("plugin.voice-message-transcriber.delete-all-cached-files-mb", format = dc_intl::fixed(size as f64 / 1024. / 1024., 2)))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if empty {
                             return;

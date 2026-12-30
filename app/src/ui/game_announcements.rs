@@ -296,15 +296,7 @@ fn long_date(timestamp: &str) -> String {
 }
 
 fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(count)
 }
 
 /// `J` of module 708676: the time left, `None` once it has passed.

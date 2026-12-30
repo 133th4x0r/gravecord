@@ -244,8 +244,8 @@ impl Root {
                                             .text_color(color("--text-muted"))
                                             .truncate()
                                             .child(format!(
-                                                "{sid} \u{2022} {file_label} ({:.0}%)",
-                                                ov.volume
+                                                "{sid} \u{2022} {file_label} ({})",
+                                                dc_intl::percent(ov.volume.into())
                                             )),
                                     ),
                             )

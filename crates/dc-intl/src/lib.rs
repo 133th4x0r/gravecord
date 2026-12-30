@@ -27,6 +27,8 @@ mod format;
 mod hash;
 mod locale_data;
 mod memo;
+mod number_tables;
+mod numbers;
 #[cfg(test)]
 mod own;
 pub mod parts;
@@ -747,6 +749,41 @@ pub fn string(key: &str) -> Cow<'static, str> {
 /// A number as `Intl.NumberFormat` writes it in the current locale (`intl.data.formatNumber`).
 pub fn number(value: f64) -> String {
     locale_data::formatters(locale()).number(value, None)
+}
+
+pub use numbers::{
+    compact_in, count_in, currency_in, currency_symbol_in, fixed_in, narrow_duration_in, percent_in,
+};
+
+/// A whole number in the current locale: `toLocaleString` of a count.
+pub fn count(value: impl TryInto<i64>) -> String {
+    count_in(locale(), value.try_into().unwrap_or(i64::MAX))
+}
+
+/// A number with exactly `digits` fraction digits in the current locale.
+pub fn fixed(value: f64, digits: u8) -> String {
+    fixed_in(locale(), value, digits)
+}
+
+/// Percent in the current locale, from percent (`30.`), not from the share: module 118751 `l9`. A place where the
+/// official client writes a plain `%` in every language keeps that.
+pub fn percent(points: f64) -> String {
+    percent_in(locale(), points, 0)
+}
+
+/// `Intl.NumberFormat`'s short compact notation in the current locale: `1.2K`.
+pub fn compact(value: f64) -> String {
+    compact_in(locale(), value, None)
+}
+
+/// The power of ten [`compact`] divides a number by: 3 for thousands in English, 4 in Japanese.
+pub fn compact_power(value: f64) -> i32 {
+    numbers::compact_unit(locale(), value).0
+}
+
+/// `Intl.DurationFormat`'s narrow style in the current locale: `1h 22m 12s`.
+pub fn narrow_duration(ms: u64) -> String {
+    narrow_duration_in(locale(), ms)
 }
 
 /// CSS `text-transform: uppercase` in the current locale. The root element's `lang` is the locale (module 446269

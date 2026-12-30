@@ -4980,7 +4980,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(gpui::FontWeight(500.))
                                 .text_color(color("--white"))
-                                .child(format!("{pct_int}%")),
+                                .child(dc_intl::percent(pct_int as f64)),
                         )
                     }),
                 cx,

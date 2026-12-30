@@ -33,17 +33,9 @@ pub(super) struct Counts {
     pub voice: u64,
 }
 
-/// `Intl.NumberFormat()` in English: thousands with commas.
+/// `Intl.NumberFormat()` of a count.
 pub(super) fn number(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(value)
 }
 
 /// What is on: the counts in the member list (`memberList`) with the people in voice (`voiceActivity`), those in the

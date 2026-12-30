@@ -173,7 +173,7 @@ fn format_drift_badge(phase: &SyncPhase, last_drift_ms: Option<i64>) -> (String,
         SyncPhase::Synced => match last_drift_ms {
             Some(drift) => {
                 let secs = drift.abs() as f64 / 1000.0;
-                (dc_intl::msg!("listen.in-sync-by", secs = format!("{secs:.1}")), BadgeTone::Positive)
+                (dc_intl::msg!("listen.in-sync-by", secs = dc_intl::fixed(secs, 1)), BadgeTone::Positive)
             }
             None => (dc_intl::tr("In sync").to_owned(), BadgeTone::Positive),
         },

@@ -5600,3 +5600,8 @@ sound.stream-ended = Stream Ended
 sound.stream-user-joined = Stream User Joined
 sound.stream-user-left = Stream User Left
 sound.vibing-wumpus = Vibing Wumpus
+subscription.price-month = {price}/mo
+
+# Sizes with decimals
+size.kilobytes = {size} KB
+size.megabytes = {size} MB

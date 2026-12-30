@@ -57,17 +57,9 @@ fn sort_name(member: &Member) -> &str {
         .unwrap_or_else(|| member.user.display_name())
 }
 
-/// `Intl.NumberFormat(locale).format(count)` for English: thousands grouped by commas.
+/// `Intl.NumberFormat(locale).format(count)`.
 pub(super) fn group_digits(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(count)
 }
 
 /// The header's second span: `\u{a0}\u{2014} {count}` (module 282006), nothing without a count.

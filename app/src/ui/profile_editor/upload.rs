@@ -33,10 +33,10 @@ fn size_text(bytes: usize) -> String {
         if (megabytes - megabytes.round()).abs() < 0.005 {
             dc_intl::msg!("cS889N", size = megabytes.round() as u64)
         } else {
-            format!("{megabytes:.2} MB")
+            dc_intl::msg!("size.megabytes", size = dc_intl::fixed(megabytes, 2))
         }
     } else {
-        format!("{:.2} KB", bytes as f64 / 1024.)
+        dc_intl::msg!("size.kilobytes", size = dc_intl::fixed(bytes as f64 / 1024., 2))
     }
 }
 

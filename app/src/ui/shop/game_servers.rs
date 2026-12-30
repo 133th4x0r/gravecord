@@ -1182,9 +1182,9 @@ mod tests {
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].name, "Minecraft");
         assert_eq!(games[0].plans.len(), 2);
-        assert_eq!(games[0].starting_price.as_deref(), Some("USD 4.99"));
+        assert_eq!(games[0].starting_price.as_deref(), Some("$4.99"));
         assert_eq!(games[0].plans[0].specs.as_deref(), Some("8 players | 4 GB RAM"));
-        assert_eq!(games[0].plans[1].price_text.as_deref(), Some("USD 9.99"));
+        assert_eq!(games[0].plans[1].price_text.as_deref(), Some("$9.99"));
 
         let multi_product_collection = json!({
             "collections": [{
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(expanded.len(), 2);
         assert_eq!(expanded[0].name, "Palworld");
         assert_eq!(expanded[1].name, "Terraria");
-        assert_eq!(expanded[1].starting_price.as_deref(), Some("USD 2.99"));
+        assert_eq!(expanded[1].starting_price.as_deref(), Some("$2.99"));
     }
 
     #[test]

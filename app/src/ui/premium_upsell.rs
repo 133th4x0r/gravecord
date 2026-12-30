@@ -453,7 +453,7 @@ impl Root {
             "sWnv5M",
             &[
                 ("numGuildSubscriptions", dc_intl::Arg::Num(2.)),
-                ("discountPercent", "30%".into()),
+                ("discountPercent", dc_intl::percent(30.).into()),
             ],
         );
         let perk_row = |glyph: &'static str, text: String| {

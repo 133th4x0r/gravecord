@@ -245,9 +245,9 @@ fn format_bytes(bytes: u64) -> String {
         idx += 1;
     }
     if val >= 10.0 || idx == 0 {
-        format!("{val:.0} {}", UNITS[idx])
+        format!("{} {}", dc_intl::fixed(val, 0), UNITS[idx])
     } else {
-        format!("{val:.1} {}", UNITS[idx])
+        format!("{} {}", dc_intl::fixed(val, 1), UNITS[idx])
     }
 }
 
@@ -674,7 +674,7 @@ impl Root {
         let right_label = if prog.total_bytes > 0 {
             dc_intl::msg!("plugin.file-upload.of", percent = pct, done = format_bytes(prog.transferred), total = format_bytes(prog.total_bytes))
         } else {
-            format!("{pct}%")
+            dc_intl::percent(pct as f64)
         };
         let attempt_text = if prog.attempt > 0 && prog.total_attempts > 0 {
             format!(" {}/{}", prog.attempt, prog.total_attempts)

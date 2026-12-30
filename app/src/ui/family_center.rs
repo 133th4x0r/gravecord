@@ -383,18 +383,11 @@ pub(crate) fn parse_currency_minor_units(input: &str, exponent: u32) -> Option<u
     Some((val * scale).round() as u64)
 }
 
-/// Formats minor units with currency symbol (e.g. `2550` w/ `"$"`, exp 2 -> `"$25.50"`).
+/// The price of minor units in the currency of `symbol` (`2550` of `$` -> `$25.50`). Only shown: the field beside it
+/// takes a point for the decimals in every language (`cU` of module 361157).
 pub(crate) fn format_minor_currency(symbol: &str, minor: u64, exponent: u32) -> String {
-    if exponent == 0 {
-        return format!("{symbol}{minor}");
-    }
-    let div = 10_u64.pow(exponent);
-    format!(
-        "{symbol}{}.{:0width$}",
-        minor / div,
-        minor % div,
-        width = exponent as usize
-    )
+    let amount = i64::try_from(minor).unwrap_or(i64::MAX);
+    dc_state::premium::format_currency(amount, exponent, spending_cap_currency_code(symbol))
 }
 
 impl SpendingCapModal {

@@ -282,13 +282,13 @@ impl UpdateSplash {
         }
         if let Some((done, total)) = self.bytes {
             let pct = done.saturating_mul(100) / total.max(1);
-            let done = format!("{:.1}", done as f64 / 1_000_000.);
-            let total = format!("{:.1}", total as f64 / 1_000_000.);
+            let done = dc_intl::fixed(done as f64 / 1_000_000., 1);
+            let total = dc_intl::fixed(total as f64 / 1_000_000., 1);
             let (key, speed) = match self.speed_bps {
                 Some(bps) if bps >= 1_000_000. => {
-                    ("splash.progress-mb", format!("{:.1}", bps / 1_000_000.))
+                    ("splash.progress-mb", dc_intl::fixed(bps / 1_000_000., 1))
                 }
-                Some(bps) if bps >= 1_000. => ("splash.progress-kb", format!("{:.0}", bps / 1_000.)),
+                Some(bps) if bps >= 1_000. => ("splash.progress-kb", dc_intl::fixed(bps / 1_000., 0)),
                 _ => ("splash.progress", String::new()),
             };
             return Some(dc_intl::msg!(key, percent = pct, done = done, total = total, speed = speed));

@@ -751,7 +751,7 @@ pub fn bar_title(
         return dc_intl::t("2+opCy").to_owned();
     }
     if quest.is_enrolled() && pct > 0. {
-        let pct_text = format!("{}%", (pct * 100.).floor() as u64);
+        let pct_text = dc_intl::percent((pct * 100.).floor());
         return dc_intl::format(
             "lVZaXD",
             &[("percent", Arg::Str(std::borrow::Cow::Borrowed(&pct_text)))],

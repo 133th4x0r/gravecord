@@ -903,7 +903,7 @@ pub(crate) fn build_plan_selector_row(
                         dc_intl::format("nsG1jw", &[("savingsText", dc_intl::Arg::Str(s.into()))])
                     })
                     .or_else(|| {
-                        let pct = format!("{}%", offer.discount_percent);
+                        let pct = dc_intl::percent(offer.discount_percent as f64);
                         Some(dc_intl::format(
                             "nsG1jw",
                             &[("savingsText", dc_intl::Arg::Str(pct.into()))],
@@ -1061,7 +1061,7 @@ pub(crate) fn build_purchase_summary(
             (now_line, None, Some(after_line), false)
         } else if ctx.is_trial_eligible {
             (
-                dc_intl::format("hXcaLT", &[("price", dc_intl::Arg::Str("$0.00".into()))]),
+                dc_intl::format("hXcaLT", &[("price", premium::format_currency(0, 2, "usd").into())]),
                 None,
                 Some(regular_price.to_owned()),
                 false,
@@ -2496,7 +2496,7 @@ impl Root {
             .map(|percent| {
                 dc_intl::uppercase(&dc_intl::format(
                     "IAybsG",
-                    &[("discount", format!("{percent}%").into())],
+                    &[("discount", dc_intl::percent(percent as f64).into())],
                 ))
             });
 

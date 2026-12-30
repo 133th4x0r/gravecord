@@ -77,7 +77,7 @@ fn size_text(bytes: u64) -> String {
     if bytes < 100_000 {
         dc_intl::msg!("bTzRR6", size = bytes.div_ceil(1000))
     } else {
-        format!("{:.1} MB", bytes as f64 / 1_000_000.)
+        dc_intl::msg!("size.megabytes", size = dc_intl::fixed(bytes as f64 / 1_000_000., 1))
     }
 }
 
@@ -210,7 +210,7 @@ pub(crate) fn updater_view_for(
                     "update.ready-newer",
                     version = version,
                     percent = done.saturating_mul(100) / total.max(1),
-                    size = format!("{:.1}", total as f64 / 1_000_000.),
+                    size = dc_intl::fixed(total as f64 / 1_000_000., 1),
                 )
             } else if status.checking {
                 dc_intl::msg!("update.ready-checking", version = version)
@@ -238,7 +238,7 @@ pub(crate) fn updater_view_for(
                         dc_intl::msg!(
                             "update.downloaded",
                             percent = pct,
-                            size = format!("{:.1}", total as f64 / 1_000_000.),
+                            size = dc_intl::fixed(total as f64 / 1_000_000., 1),
                         ),
                     )
                 }

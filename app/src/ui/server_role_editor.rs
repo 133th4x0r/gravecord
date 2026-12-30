@@ -174,23 +174,7 @@ fn member_count_label(count: u64) -> String {
     if count < 10_000 {
         return count.to_string();
     }
-    let (value, unit) = if count >= 1_000_000 {
-        (count as f64 / 1_000_000., "M")
-    } else {
-        (count as f64 / 1_000., "K")
-    };
-    // Two significant digits, as `compact` rounds: one decimal under 10, none above.
-    let shown = if value < 10. {
-        let rounded = (value * 10.).round() / 10.;
-        if rounded.fract() == 0. {
-            format!("{rounded:.0}")
-        } else {
-            format!("{rounded:.1}")
-        }
-    } else {
-        format!("{:.0}", value.round())
-    };
-    format!("{shown}{unit}")
+    dc_intl::compact(count as f64)
 }
 
 /// `x5` of module 989433: why a role is locked for the account, or nothing when it can edit it. A role ranking at or

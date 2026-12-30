@@ -564,15 +564,7 @@ pub(crate) fn popular_tags(primary: u64) -> &'static [&'static str] {
 
 /// `toLocaleString` for a count.
 pub(super) fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(value)
 }
 
 /// `moment(...).format("LL")`: "January 2, 2027" in en-US.

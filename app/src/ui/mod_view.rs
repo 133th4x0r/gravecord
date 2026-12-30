@@ -418,15 +418,7 @@ fn chip_titles(total: u64) -> Vec<(&'static str, bool)> {
 
 /// `Intl.NumberFormat` for the counts.
 fn count_text(value: i64) -> String {
-    let digits = value.max(0).to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(value.max(0))
 }
 
 /// The dates of the Account section (`toLocaleDateString` with `month: short, day: numeric, year: numeric`).

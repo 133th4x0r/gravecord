@@ -445,12 +445,12 @@ pub struct ActivityHeaderProgress {
     pub label: String,
 }
 
-/// `l9` of module 118751 with `roundingMode: "floor"` for the English locale: a whole percent, rounded down. The
+/// `l9` of module 118751 with `roundingMode: "floor"`: a whole percent, rounded down. The
 /// ratio is already floored to four decimals, and Intl formats its shortest decimal text, so the whole percent is
 /// the first two of those four decimals.
 pub fn percent_label_floor(ratio: f64) -> String {
     let basis_points = (ratio * 10_000.).round() as i64;
-    format!("{}%", basis_points.div_euclid(100))
+    dc_intl::percent(basis_points.div_euclid(100) as f64)
 }
 
 /// Decoded third-party / achievement task (`JC` of module 792620).

@@ -2671,28 +2671,12 @@ pub(crate) fn top_percent(percentile: Option<f64>) -> Option<u32> {
 }
 
 pub(crate) fn format_num(n: u64) -> String {
-    let s = n.to_string();
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(b as char);
-    }
-    out
+    dc_intl::count(n)
 }
 
+/// `notation: "compact"` with one decimal (module 819648).
 pub(crate) fn format_compact(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.1}B", n as f64 / 1_000_000_000.0)
-    } else if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}K", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
+    dc_intl::compact_in(dc_intl::locale(), n as f64, Some(1))
 }
 
 /// Formats voice minutes for V2026 share cards (`819648.js` `R8`).

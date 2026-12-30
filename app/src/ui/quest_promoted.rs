@@ -272,10 +272,7 @@ impl Root {
             },
         );
         let task_details = quest.task_details();
-        let pct_label = format!(
-            "{}%",
-            (task_details.percent_complete * 100.0).round() as u32
-        );
+        let pct_label = dc_intl::percent(task_details.percent_complete * 100.);
         let blocked_until = self.quests.store.enrollment_blocked_until.clone();
 
         // Header (`eE`, CSS `CXA5dw`: 150px height, 12px padding, hero + scrim)

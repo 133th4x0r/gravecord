@@ -212,17 +212,9 @@ pub fn parse_search(body: &Value) -> SearchPage {
     }
 }
 
-/// `toLocaleString`: digits in groups of three.
+/// `toLocaleString` of a count.
 pub fn group_digits(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    dc_intl::count(count)
 }
 
 /// The languages of `getLanguages()` (module 416678) in its order, without `en-GB`: the code and the name the select

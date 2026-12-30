@@ -1366,7 +1366,7 @@ pub(super) fn progress_badge(size: f32, pct_int: u64, completed: bool) -> AnyEle
                         700.,
                         "--text-strong",
                     )
-                    .child(format!("{pct_int}%"))
+                    .child(dc_intl::percent(pct_int as f64))
                     .into_any_element()
                 } else {
                     icon("home_quests", (size * 0.42).min(24.), "--text-brand").into_any_element()

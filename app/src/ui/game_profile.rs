@@ -200,15 +200,10 @@ fn mobile_reviews(game: &Value) -> Vec<(&'static str, String, f64, u64)> {
 
 /// `zdL4/T` and `u1m2hs`: "4.6 / 5" with one decimal, and the count with thousands separators in brackets.
 fn rating_texts(rating: f64, count: u64) -> (String, String) {
-    let digits = count.to_string();
-    let mut grouped = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    (format!("{rating:.1} / 5"), format!("({grouped})"))
+    (
+        dc_intl::msg!("zdL4/T", rating = dc_intl::fixed(rating, 1)),
+        format!("({})", dc_intl::count(count)),
+    )
 }
 
 /// The thumbnails under the trailer: the trailers' posters (`app-assets/{game}/store/{id}`), then the screenshots

@@ -72,32 +72,12 @@ fn merge_stats(stats: &mut std::collections::HashMap<&'static str, Stat>, rows: 
     }
 }
 
-/// `s_`, in en-US: one decimal only when the number has one, millions abbreviated.
+/// `s_`: one decimal only when the number has one, millions abbreviated.
 fn format_stat(value: f64) -> String {
     if value >= 1_000_000. {
-        return format!("{}M", format_stat(value / 1_000_000.));
+        return dc_intl::compact_in(dc_intl::locale(), value, Some(1));
     }
-    let rounded = (value * 10.).round() / 10.;
-    let text = if rounded.fract() != 0. {
-        format!("{rounded:.1}")
-    } else {
-        format!("{rounded:.0}")
-    };
-    let (whole, part) = text
-        .split_once('.')
-        .map_or((text.as_str(), None), |(whole, part)| (whole, Some(part)));
-    let digits: Vec<char> = whole.chars().collect();
-    let mut grouped = String::new();
-    for (index, digit) in digits.iter().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(*digit);
-    }
-    match part {
-        Some(part) => format!("{grouped}.{part}"),
-        None => grouped,
-    }
+    dc_intl::number((value * 10.).round() / 10.)
 }
 
 /// `ck`: the big number and the line under it.

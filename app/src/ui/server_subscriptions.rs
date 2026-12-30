@@ -169,7 +169,8 @@ impl Root {
                         let name = item["name"].as_str().unwrap_or(dc_intl::tr("Tier")).to_owned();
                         let description = item["description"].as_str().unwrap_or("").to_owned();
                         let cents = item["price_tier"].as_u64().unwrap_or(499);
-                        let price_label = format!("${:.2}/mo", cents as f64 / 100.);
+                        let price = dc_state::premium::format_currency(cents as i64, 2, "usd");
+                        let price_label = dc_intl::msg!("subscription.price-month", price = price);
                         let guild_id = page.guild_id;
                         let perks = item["role_benefits"]["benefits"]
                             .as_array()

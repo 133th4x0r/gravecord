@@ -152,17 +152,9 @@ fn icon_url(community: &Community) -> Option<String> {
     })
 }
 
-/// `LC+S+m` and `zRl6XR` with the thousands grouped as en-US does.
+/// The number of `LC+S+m` and `zRl6XR`.
 fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    dc_intl::count(count)
 }
 
 impl Root {

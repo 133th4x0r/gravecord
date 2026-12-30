@@ -779,7 +779,7 @@ impl Root {
                         0,
                         80,
                         (options.tip_base * 100.).round() as u32,
-                        std::rc::Rc::new(|value| format!("{value}%")),
+                        std::rc::Rc::new(|value| dc_intl::percent(f64::from(value))),
                         |options, value| options.tip_base = value as f32 / 100.,
                         cx,
                     ));

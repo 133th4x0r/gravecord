@@ -656,8 +656,10 @@ fn metadata_flag(value: &Value) -> bool {
 fn metadata_count(count: f64) -> String {
     if count < 1e6 {
         dc_intl::number(count)
-    } else {
+    } else if dc_intl::locale() == dc_intl::DEFAULT_LOCALE {
         format!("{:.1}M", count / 1e6)
+    } else {
+        dc_intl::compact_in(dc_intl::locale(), count, Some(1))
     }
 }
 

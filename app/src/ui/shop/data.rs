@@ -109,36 +109,14 @@ pub struct Price {
 }
 
 impl Price {
-    /// The amount the way `$g` of module 993408 writes it: `TRY 329`, `TRY 94.99`; Orbs print as the bare number.
+    /// `RS` of module 580630, the price on a card: `TRY 329`, `$94.99`, `94,99 €`; Orbs print as the bare number.
     pub fn text(&self) -> String {
-        if self.currency == ORB {
-            return self.amount.to_string();
-        }
-        let divisor = 10_i64.pow(self.exponent);
-        let (whole, part) = (self.amount / divisor, self.amount % divisor);
-        let number = if part == 0 {
-            whole.to_string()
-        } else {
-            format!("{whole}.{part:0width$}", width = self.exponent as usize)
-        };
-        format!("{} {number}", self.currency.to_uppercase())
+        dc_state::premium::format_currency_short(self.amount, self.exponent, &self.currency)
     }
-}
 
-impl Price {
-    /// The amount with every decimal the currency has, as the Buy button writes it: `TRY 329.00`.
+    /// `$g` of module 580630, the price with every decimal the currency has, as the Buy button writes it: `TRY 329.00`.
     pub fn text_exact(&self) -> String {
-        if self.currency == ORB {
-            return self.amount.to_string();
-        }
-        let divisor = 10_i64.pow(self.exponent);
-        format!(
-            "{} {}.{:0width$}",
-            self.currency.to_uppercase(),
-            self.amount / divisor,
-            self.amount % divisor,
-            width = self.exponent as usize
-        )
+        dc_state::premium::format_currency(self.amount, self.exponent, &self.currency)
     }
 }
 
@@ -2556,26 +2534,7 @@ fn currency_exponent(currency: &str) -> u32 {
 }
 
 pub(crate) fn format_minor_amount(amount: i64, currency: &str) -> String {
-    if currency.eq_ignore_ascii_case(ORB) {
-        return amount.to_string();
-    }
-    let exponent = currency_exponent(currency);
-    let price = Price {
-        amount: amount.saturating_abs(),
-        currency: currency.to_owned(),
-        exponent,
-        sale_amount: None,
-    };
-    let formatted = if exponent == 0 {
-        price.text()
-    } else {
-        price.text_exact()
-    };
-    if amount < 0 {
-        format!("-{formatted}")
-    } else {
-        formatted
-    }
+    dc_state::premium::format_currency(amount, currency_exponent(currency), currency)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2997,11 +2956,11 @@ mod tests {
             exponent,
             sale_amount: None,
         };
-        assert_eq!(price(32900, "try", 2).text(), "TRY 329");
-        assert_eq!(price(9499, "try", 2).text(), "TRY 94.99");
-        assert_eq!(price(905, "usd", 2).text(), "USD 9.05");
+        assert_eq!(price(32900, "try", 2).text(), "TRY\u{a0}329");
+        assert_eq!(price(9499, "try", 2).text(), "TRY\u{a0}94.99");
+        assert_eq!(price(905, "usd", 2).text(), "$9.05");
         assert_eq!(price(1400, ORB, 0).text(), "1400");
-        assert_eq!(price(32900, "try", 2).text_exact(), "TRY 329.00");
+        assert_eq!(price(32900, "try", 2).text_exact(), "TRY\u{a0}329.00");
     }
 
     fn bundle() -> serde_json::Value {
@@ -3190,7 +3149,7 @@ mod tests {
         assert_eq!(product.items[0].sku_id, "i1");
         assert_eq!(
             product.fiat_price(false).map(Price::text).as_deref(),
-            Some("TRY 94.99")
+            Some("TRY\u{a0}94.99")
         );
     }
 
@@ -3803,8 +3762,8 @@ mod tests {
         assert_eq!(preview.total, 549);
         assert_eq!(preview.currency, "usd");
         assert_eq!(preview.available_currencies, vec!["usd", "eur"]);
-        assert_eq!(format_minor_amount(549, "usd"), "USD 5.49");
-        assert_eq!(format_minor_amount(500, "jpy"), "JPY 500");
+        assert_eq!(format_minor_amount(549, "usd"), "$5.49");
+        assert_eq!(format_minor_amount(500, "jpy"), "¥500");
 
         let gift_body = sku_purchase_body(&SkuPurchaseParams {
             gift: true,
