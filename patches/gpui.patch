@@ -3802,6 +3802,47 @@ index ed64384..7f05dae 100644
      }
  
      /// Paints the backgrounds of the text runs without the glyphs, so that callers can paint
+diff --git a/crates/gpui/src/geometry.rs b/crates/gpui/src/geometry.rs
+index 2342998..0ef1580 100644
+--- a/crates/gpui/src/geometry.rs
++++ b/crates/gpui/src/geometry.rs
+@@ -1656,6 +1656,14 @@ impl Size<Pixels> {
+             DevicePixels((self.height.0 * scale_factor).round() as i32),
+         )
+     }
++
++    /// The logical size that ends exactly where the last physical pixel of [`Self::to_device_pixels`] does. A whole
++    /// logical size at a fractional scale can end in the middle of a pixel; painted edges are rounded down there while
++    /// the surface is rounded up, which leaves its last row or column unpainted.
++    pub fn covering_device_pixels(self, scale_factor: f32) -> Size<Pixels> {
++        self.to_device_pixels(scale_factor)
++            .map(|side| px(side.0 as f32 / scale_factor))
++    }
+ }
+ 
+ impl Bounds<Pixels> {
+@@ -4037,6 +4045,21 @@ where
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn content_ends_on_the_last_device_pixel() {
++        use crate::util::round_to_device_pixel;
++        assert_eq!(round_to_device_pixel(818., 1.25), 1022.);
++        // The fractions a Wayland compositor can ask for are 120ths.
++        for scale in (120..=480).map(|part| part as f32 / 120.) {
++            for side in 1..=2200 {
++                let whole = size(px(side as f32), px(side as f32));
++                let device = whole.to_device_pixels(scale).height.0 as f32;
++                let covering = whole.covering_device_pixels(scale).height.0;
++                assert_eq!(round_to_device_pixel(covering, scale), device, "{side} at {scale}");
++            }
++        }
++    }
++
+     #[test]
+     fn test_pixels_to_i32() {
+         for (value, expected) in [
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
 index 5b31a35..5449156 100644
 --- a/crates/gpui/src/gpui.rs
@@ -13395,7 +13436,7 @@ index 86dc7da..37bf060 100644
  
          self.cached_read = Some(item.clone());
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 6647a8e..1759f8b 100644
+index 6647a8e..d4bac89 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -107,7 +107,12 @@ pub struct WaylandWindowState {
@@ -13718,7 +13759,17 @@ index 6647a8e..1759f8b 100644
                          self.close();
                      }
                      result
-@@ -1865,24 +2024,21 @@ impl PlatformWindow for WaylandWindow {
+@@ -1753,7 +1912,8 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn content_size(&self) -> Size<Pixels> {
+-        self.borrow().bounds.size
++        let state = self.borrow();
++        state.bounds.size.covering_device_pixels(state.scale)
+     }
+ 
+     fn resize(&mut self, size: Size<Pixels>) {
+@@ -1865,24 +2025,21 @@ impl PlatformWindow for WaylandWindow {
      }
  
      fn activate(&self) {
@@ -13758,7 +13809,7 @@ index 6647a8e..1759f8b 100644
          }
      }
  
-@@ -1901,7 +2057,9 @@ impl PlatformWindow for WaylandWindow {
+@@ -1901,7 +2058,9 @@ impl PlatformWindow for WaylandWindow {
      }
  
      fn set_title(&mut self, title: &str) {
@@ -13769,7 +13820,7 @@ index 6647a8e..1759f8b 100644
              toplevel.set_title(title.to_string());
          }
      }
-@@ -1944,6 +2102,61 @@ impl PlatformWindow for WaylandWindow {
+@@ -1944,6 +2103,61 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -13831,7 +13882,7 @@ index 6647a8e..1759f8b 100644
      fn zoom(&self) {
          let state = self.borrow();
          if let Some(toplevel) = state.surface_state.toplevel() {
-@@ -2022,6 +2235,9 @@ impl PlatformWindow for WaylandWindow {
+@@ -2022,6 +2236,9 @@ impl PlatformWindow for WaylandWindow {
      }
  
      fn draw(&self, scene: &Scene) {
@@ -13841,7 +13892,7 @@ index 6647a8e..1759f8b 100644
          let mut state = self.borrow_mut();
          let state = &mut *state;
          let Some(renderer) = &mut state.renderer else {
-@@ -2069,6 +2285,12 @@ impl PlatformWindow for WaylandWindow {
+@@ -2069,6 +2286,12 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -13854,7 +13905,7 @@ index 6647a8e..1759f8b 100644
      fn schedule_frame(&self) {
          self.0.schedule_frame();
      }
-@@ -2173,7 +2395,9 @@ impl PlatformWindow for WaylandWindow {
+@@ -2173,7 +2396,9 @@ impl PlatformWindow for WaylandWindow {
          // Commit so the new input region applies immediately. Otherwise it
          // waits for the next frame, which could be the very click we want to
          // allow passing through.
@@ -13865,7 +13916,7 @@ index 6647a8e..1759f8b 100644
      }
  
      fn window_decorations(&self) -> Decorations {
-@@ -2188,6 +2412,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2188,6 +2413,7 @@ impl PlatformWindow for WaylandWindow {
  
      fn request_decorations(&self, decorations: WindowDecorations) {
          let mut state = self.borrow_mut();
