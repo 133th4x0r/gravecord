@@ -333,8 +333,7 @@ impl Root {
                 .line_height(px(22.))
                 .font_weight(FontWeight(500.))
                 .text_color(self.guild_author_color(message.author.id, "--text-strong"))
-                .hover(|style| style.underline())
-                .child(self.guild_display_name(&message.author)),
+                .child(self.author_name(format!("pin-name-{}", message.id), &message.author, false)),
             cx,
         );
         let prev_media_width = self.media_width_override.replace(Some(314.));

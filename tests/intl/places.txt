@@ -39,6 +39,16 @@ translates clips_coach_intl
 translates super::message_text::filled
 
 # Keys and the names of their values.
+hidden gpui::turns::step
+hidden gpui::turns::part
+hidden ui/memory_trim.rs done
+hidden bug_report.rs fn plugins_on
+hidden log_writer.rs *
+hidden net.rs fn kind
+hidden slow_turns.rs *
+hidden slow_turns/waits.rs *
+hidden slow_turns/watch.rs *
+hidden ui/add_server/templates.rs Template.id
 hidden .set_placeholder_key
 hidden mem_report/linux.rs *
 hidden dc_intl::t
@@ -389,4 +399,3 @@ own ui/spotify_card.rs fn length
 own updater/notes.rs fn notes_for_display
 
 # Work of its own, in other hands.
-file ui/add_server.rs

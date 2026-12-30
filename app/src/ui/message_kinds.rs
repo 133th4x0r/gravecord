@@ -431,12 +431,11 @@ impl Root {
         let words = |text: &str, strong: bool| -> Vec<AnyElement> {
             text.split_inclusive(' ')
                 .map(|word| {
-                    div()
+                    super::dm::line_word(word.to_owned())
                         .when(strong, |this| {
                             this.font_weight(FontWeight(500.))
                                 .text_color(color("--interactive-text-active"))
                         })
-                        .child(word.to_owned())
                         .into_any_element()
                 })
                 .collect()

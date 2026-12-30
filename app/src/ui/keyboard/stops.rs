@@ -227,6 +227,11 @@ impl Stops {
             .map(|(key, _)| key.clone())
     }
 
+    /// The key of the stop that had focus when the frame started.
+    pub(in crate::ui) fn focused_key(&self) -> Option<String> {
+        self.key_of(self.focused.borrow().as_ref()?)
+    }
+
     /// Whether `handle` is a stop of the group `name` as the last frame laid it out.
     pub(in crate::ui) fn in_group(&self, name: &str, handle: &FocusHandle) -> bool {
         self.groups

@@ -324,6 +324,7 @@ impl Root {
             style.size = 16.;
             style.line_height = 22.;
             let mut editor = Editor::new(style, cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_text("1");
             editor

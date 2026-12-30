@@ -545,6 +545,8 @@ fn measure_label(window: &mut Window, text: &str, size: f32, weight: f32) -> f32
         return 0.;
     }
     let mut font = gpui::font(super::ui_font());
+    // The families the root's text style falls back to: letters gg sans has not are as wide as they are drawn.
+    font.fallbacks = Some(crate::intl::font_fallbacks());
     font.weight = FontWeight(weight);
     font.features = super::kerning();
     font.letter_spacing = super::ui_letter_spacing();
@@ -978,6 +980,7 @@ impl Root {
         });
         let body = cx.new(|cx| {
             let mut editor = Editor::new(super::message_box_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_message("Enter a message...");
             editor.set_markdown_preview(true);
             editor.set_max_height(px(360.));

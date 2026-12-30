@@ -392,6 +392,7 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_key("5h0QOP");
             editor
         });
@@ -631,6 +632,7 @@ impl Root {
     ) {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder_key("5h0QOP");
             editor
         });

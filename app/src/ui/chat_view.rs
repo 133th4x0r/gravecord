@@ -313,6 +313,8 @@ impl Root {
                 SideKind::Sidebar => this.sidebar_chat = Some(side),
                 SideKind::Window(_) => this.chat_windows.push(side),
             }
+            // Its messages may be here already, without their people and pictures.
+            this.request_images();
         });
     }
 

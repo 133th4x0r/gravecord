@@ -620,7 +620,8 @@ impl Root {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .p(px(24.))
+                    .px(px(24.))
+                    .py(px(8.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.monetization_terms_modal = None;
                         cx.notify();
@@ -633,12 +634,14 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(solid("--background-surface-high"))
-                            .overflow_y_scroll()
+                            .min_h_0()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
+                                    .flex_none()
                                     .px(px(24.))
                                     .pt(px(20.))
                                     .pb(px(12.))
@@ -674,7 +677,11 @@ impl Root {
                                     ),
                             )
                             .child(
+                                // The texts scroll between the title and the buttons in a low window.
                                 div()
+                                    .id("monetization-terms-body")
+                                    .min_h_0()
+                                    .overflow_y_scroll()
                                     .px(px(24.))
                                     .pb(px(20.))
                                     .flex()
@@ -771,6 +778,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .flex_wrap()
                                     .px(px(24.))
                                     .py(px(14.))
@@ -802,6 +810,7 @@ impl Root {
                                     .child(
                                         div()
                                             .id("monetization-terms-accept")
+                                            .debug_selector(|| "monetization-terms-accept".into())
                                             .when(!busy, |d| d.cursor_pointer())
                                             .when(busy, |d| d.opacity(0.6))
                                             .px(px(20.))

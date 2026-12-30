@@ -2833,6 +2833,8 @@ mod window_tests {
     }
 
     fn highlighted_avatar(cx: &mut TestAppContext) {
+        // The test beside this one switches AlwaysAnimate on.
+        crate::plugins::update_on_this_thread(|state| state.set_enabled("AlwaysAnimate", false));
         let (requests, _queue) = crate::net::request_channel();
         let (updates, _) = tokio::sync::mpsc::unbounded_channel();
         let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));

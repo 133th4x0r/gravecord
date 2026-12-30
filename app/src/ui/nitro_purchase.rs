@@ -1472,6 +1472,7 @@ impl Root {
                 // The slate editor's text is pure white (computed colour of the span in the capture).
                 style.text = "--white".into();
                 let mut editor = Editor::new(style, cx);
+                editor.set_keeps_text(true);
                 editor.set_max_height(px(85.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
                 editor.set_text(dc_intl::tr(DEFAULT_GIFT_MESSAGE));
@@ -3581,30 +3582,23 @@ impl Root {
                             .child(div().size(px(8.)).rounded_full().bg(color("--white")))
                     }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(Self::nitro_text(label, 16., 20., 500., "--text-strong").min_w_0())
-                    .children(badge.map(|badge| {
-                        div()
-                            .flex_none()
-                            .h(px(20.))
-                            .px(px(8.))
-                            .rounded(px(10.))
-                            .bg(color("--status-positive-background"))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight(700.))
-                            .text_color(color("--white"))
-                            .child(dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = badge)))
-                    })),
-            )
+            .child(plan_name(
+                Self::nitro_text(label, 16., 20., 500., "--text-strong"),
+                badge.map(|badge| {
+                    div()
+                        .h(px(20.))
+                        .px(px(8.))
+                        .rounded(px(10.))
+                        .bg(color("--status-positive-background"))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(color("--white"))
+                        .child(dc_intl::uppercase(&dc_intl::msg!("zYz/ME", amount = badge)))
+                }),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -6545,6 +6539,7 @@ impl Root {
         }
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(super::editor_style(), cx);
+            ed.set_keeps_text(true);
             ed.set_scrolling_single_line();
             ed.set_placeholder_message("Search friends");
             ed
@@ -7172,6 +7167,19 @@ impl Root {
     }
 }
 
+/// The name of a plan with its discount beside it, or below it when the price leaves too little room for both.
+fn plan_name(name: gpui::Div, badge: Option<gpui::Div>) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(8.))
+        .child(name.min_w_0())
+        .children(badge.map(|badge| badge.flex_none()))
+}
+
 /// The first row of the dialog's header. The 40px close button is 16px outside the row's right end, and the title and
 /// its pills end before it.
 fn title_row(title: gpui::Div, close: gpui::Stateful<gpui::Div>) -> gpui::Div {
@@ -7196,6 +7204,34 @@ fn title_row(title: gpui::Div, close: gpui::Stateful<gpui::Div>) -> gpui::Div {
 #[cfg(all(test, feature = "capture"))]
 mod header_tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_discount_without_room_goes_below_the_plan(cx: &mut gpui::TestAppContext) {
+        for (room, below) in [(200., false), (110., true)] {
+            let (out, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                div()
+                    .w(px(room))
+                    .flex()
+                    .child(plan_name(
+                        div()
+                            .debug_selector(|| "name".into())
+                            .child(div().w(px(90.)).h(px(20.)).child("1")),
+                        Some(
+                            div()
+                                .w(px(80.))
+                                .h(px(20.))
+                                .debug_selector(|| "badge".into()),
+                        ),
+                    ))
+                    .into_any_element()
+            });
+            assert!(out.is_empty(), "{room}: {out:?}");
+            let name = cx.debug_bounds("name").expect("the name");
+            let badge = cx.debug_bounds("badge").expect("the badge");
+            assert_eq!(name.size.width, px(90.), "{room}");
+            assert_eq!(badge.top() >= name.bottom(), below, "{room}");
+        }
+    }
 
     #[gpui::test]
     fn a_long_offer_ends_before_the_close_button(cx: &mut gpui::TestAppContext) {

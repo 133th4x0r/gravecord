@@ -1709,7 +1709,10 @@ mod tests {
 
 #[cfg(all(test, feature = "capture"))]
 mod send_tests {
-    use crate::{net::request_channel, ui::Root};
+    use crate::{
+        net::{Request, Update, request_channel},
+        ui::Root,
+    };
     use dc_state::Id;
     use gpui::Focusable as _;
     use serde_json::json;
@@ -1737,7 +1740,7 @@ mod send_tests {
     fn undo_after_a_send_beside_the_channel_brings_the_message_back_body(
         app: &mut gpui::TestAppContext,
     ) {
-        let (requests, _queue) = request_channel();
+        let (requests, mut queue) = request_channel();
         let (updates, _) = tokio::sync::mpsc::unbounded_channel();
         let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
         root.update(cx, |root, cx| {
@@ -1784,6 +1787,32 @@ mod send_tests {
             assert!(sent, "the message went out");
             assert_eq!(composer.read(cx).text(), "");
         });
+        // A file someone sends there brings its icon, and so do the files of a page it loads.
+        let file = |id: u64, name: &str| {
+            json!({
+                "id": id.to_string(), "channel_id": THREAD.to_string(), "type": 0, "content": "",
+                "author": {"id": "2", "username": "a"}, "timestamp": "2026-12-22T12:48:00Z",
+                "attachments": [{
+                    "id": (id + 1).to_string(), "filename": name, "size": 34_763,
+                    "url": format!("https://cdn.discordapp.com/attachments/33/{id}/{name}"),
+                }],
+            })
+        };
+        let mut asked = |key: &str| {
+            std::iter::from_fn(|| queue.try_recv())
+                .any(|request| matches!(request, Request::Image { key: asked, .. } if asked == key))
+        };
+        assert!(!asked("filekind:archive"));
+        root.update(cx, |root, cx| {
+            let data = file(1_400_000_000_000_000_000, "report.zip");
+            root.update(Update::Dispatch { name: "MESSAGE_CREATE".into(), data }, cx);
+        });
+        assert!(asked("filekind:archive"), "the icon of a new file");
+        root.update(cx, |root, cx| {
+            let page = json!([file(1_300_000_000_000_000_000, "notes.pdf")]);
+            root.update(Update::Messages { channel: THREAD, page, started_ms: 0 }, cx);
+        });
+        assert!(asked("filekind:acrobat"), "the icon of a file in the page");
         cx.update(|window, cx| window.focus(&composer.read(cx).focus_handle(cx), cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-z");

@@ -19,6 +19,7 @@ mod games;
 #[cfg(feature = "capture")]
 mod harness;
 mod heap_trim;
+mod icon_pack;
 mod idle;
 mod inert;
 mod inline;
@@ -26,6 +27,7 @@ mod instance;
 mod intl;
 mod keep_awake;
 mod latency;
+mod log_writer;
 mod logging;
 mod login_art;
 mod lottie;
@@ -44,6 +46,8 @@ mod perf;
 mod pictures;
 mod plugins;
 mod power;
+#[cfg(windows)]
+mod program_pages;
 mod provenance;
 mod relaunch;
 mod release_key;
@@ -51,6 +55,7 @@ mod rive;
 mod rpc;
 mod send_policy;
 mod shell;
+mod slow_turns;
 mod sound_file;
 mod sounds;
 mod speech;
@@ -95,14 +100,23 @@ use std::rc::Rc;
 #[global_allocator]
 static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
 
-/// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
+/// Icons live in `app/assets/icons`, geometry extracted from the pinned build; the program holds them (`icon_pack`).
+/// Other pictures are read from the folder.
 struct Assets {
     root: PathBuf,
 }
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(std::fs::read(self.root.join(path)).ok().map(Cow::Owned))
+        // An icon is loaded in the middle of the first frame that shows it: a file would hold the window up.
+        if let Some(icon) = icon_pack::get(path) {
+            return Ok(icon.map(Cow::Borrowed));
+        }
+        Ok(
+            gpui::turns::part("icon files read", || std::fs::read(self.root.join(path)))
+                .ok()
+                .map(Cow::Owned),
+        )
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
@@ -645,6 +659,7 @@ fn limit_the_quit() {
         .spawn(|| {
             std::thread::sleep(QUIT_LIMIT);
             tracing::warn!("quitting takes too long; the process ends now");
+            logging::drain();
             unsafe {
                 let _ = TerminateProcess(GetCurrentProcess(), 0);
             }
@@ -652,7 +667,9 @@ fn limit_the_quit() {
 }
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let ended = run();
+    logging::drain();
+    match ended {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             report_fatal(&error);
@@ -676,12 +693,14 @@ fn run() -> Result<()> {
     #[cfg(feature = "capture")]
     replay_switches();
     // The en-US strings, which every frame reads and which take about 40 ms to decompress and parse, load on their own
-    // thread while the window opens, not on the UI thread inside the first frame.
+    // thread while the window opens, not on the UI thread inside the first frame. The patterns that every page of
+    // messages is searched with follow them.
     let _ = std::thread::Builder::new()
         .name("preload".to_owned())
         .spawn(|| {
             dc_intl::preload();
             start_trace::mark("intl_loaded");
+            dc_state::coded_links::prepare();
         });
     inert::init();
     pictures::init();
@@ -855,6 +874,7 @@ fn run() -> Result<()> {
         storage::flush();
         latency::flush();
     });
+    icon_pack::warm();
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
@@ -1045,6 +1065,8 @@ fn run() -> Result<()> {
                 let _ = std::thread::Builder::new()
                     .name("post-start".to_owned())
                     .spawn(|| {
+                        #[cfg(windows)]
+                        program_pages::read_ahead(memory_pressure::now());
                         autostart::refresh_at_launch();
                         media_file::sweep();
                     });
@@ -1074,6 +1096,7 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 let shell = window.entity(cx).expect("the shell exists");
+                slow_turns::start();
                 // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
                 #[cfg(windows)]
                 ui::render_health::start(window.into(), cx);

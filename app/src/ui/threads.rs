@@ -66,6 +66,8 @@ pub(super) fn measure_text(window: &Window, text: &str, size: f32, weight: f32) 
         return 0.;
     }
     let mut font = gpui::font(super::ui_font());
+    // The families the root's text style falls back to: letters gg sans has not are as wide as they are drawn.
+    font.fallbacks = Some(crate::intl::font_fallbacks());
     font.weight = FontWeight(weight);
     font.features = super::kerning();
     font.letter_spacing = super::ui_letter_spacing();
@@ -1616,7 +1618,7 @@ impl Root {
                     )
                     .child(
                         div()
-                            .min_w_0()
+                            .flex_none()
                             .mr(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
@@ -1635,9 +1637,7 @@ impl Root {
                         // `.wrapper_UcGqzv`: a 1px border, and `:has(input:focus)` adds the 2px inset outline in the same
                         // colour, so a focused box shows a 2px ring (`--input-border-active`); unfocused it is
                         // `--input-border-default`.
-                        div()
-                            .flex_none()
-                            .w(px(220.5))
+                        search_box()
                             .h(px(32.))
                             .when(search_focused, |this| this.pl(px(3.)).border_2())
                             .when(!search_focused, |this| this.pl(px(4.)).border_1())
@@ -1671,6 +1671,7 @@ impl Root {
                     .children(can_create_threads.then(|| {
                         div()
                             .id("threads-create")
+                            .flex_none()
                             .ml(px(8.))
                             .h(px(32.))
                             .px(px(11.))
@@ -2295,10 +2296,34 @@ mod search_and_permission_tests {
     }
 }
 
+/// The search box of the popout's header: 220.5px, less when a long title and a long Create button leave less.
+fn search_box() -> gpui::Div {
+    div().flex_initial().min_w_0().w(px(220.5))
+}
+
 #[cfg(all(test, feature = "capture"))]
 mod window_tests {
     use super::*;
     use gpui::TestAppContext;
+
+    /// The header's row is 448px wide; 49px of it are the icon and the divider.
+    #[gpui::test]
+    fn the_search_box_leaves_room_for_a_long_title(cx: &mut TestAppContext) {
+        for (title, create, search) in [(60., 70., 220.5), (140., 100., 151.)] {
+            let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                div()
+                    .w(px(448.))
+                    .flex()
+                    .child(div().flex_none().w(px(49. + title)).child("1"))
+                    .child(search_box().h(px(32.)).debug_selector(|| "search".into()))
+                    .child(div().flex_1())
+                    .child(div().flex_none().ml(px(8.)).w(px(create)))
+                    .into_any_element()
+            });
+            let width = cx.debug_bounds("search").expect("the search box").size.width;
+            assert!((width - px(search)).abs() <= px(0.5), "{width:?} {search}");
+        }
+    }
 
     /// The ellipsis of a message that does not fit stays inside the row, whatever is left of it.
     #[test]

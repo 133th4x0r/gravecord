@@ -34,6 +34,54 @@ pub(in crate::ui) fn measure_text(
     measure(window, text, size, weight)
 }
 
+/// The rows `text` takes in a box `width` wide. The text system breaks the lines itself, so a long word and a script
+/// without spaces count as they are drawn.
+pub(in crate::ui) fn wrapped_rows(
+    window: &mut Window,
+    text: &str,
+    size: f32,
+    weight: f32,
+    width: f32,
+) -> usize {
+    if !text.contains('\n') && measure(window, text, size, weight) <= px(width) {
+        return 1;
+    }
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(size),
+            &[text_run(text, weight)],
+            Some(px(width)),
+            None,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+        })
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn text_run(text: &str, weight: f32) -> TextRun {
+    let mut run_font: Font = font(crate::ui::ui_font());
+    run_font.weight = FontWeight(weight);
+    run_font.features = kerning();
+    run_font.letter_spacing = crate::ui::ui_letter_spacing();
+    // The families the root's text style falls back to: letters gg sans has not are as wide as they are drawn.
+    run_font.fallbacks = Some(crate::intl::font_fallbacks());
+    TextRun {
+        len: text.len(),
+        font: run_font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
 /// The widest line of `text`; a line break ends a line as it does in the page.
 /// Results are cached per `(text, size, weight, scale_factor, ui_zoom)` so scrolling long settings pages never
 /// re-shapes static labels and descriptions on every frame.
@@ -74,21 +122,14 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     if let Some(width) = hit {
         return width;
     }
-    let mut run_font: Font = font(crate::ui::ui_font());
-    run_font.weight = FontWeight(weight);
-    run_font.features = kerning();
-    run_font.letter_spacing = crate::ui::ui_letter_spacing();
-    let run = TextRun {
-        len: text.len(),
-        font: run_font,
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
     let width = window
         .text_system()
-        .shape_line(SharedString::from(text.to_owned()), px(size), &[run], None)
+        .shape_line(
+            SharedString::from(text.to_owned()),
+            px(size),
+            &[text_run(text, weight)],
+            None,
+        )
         .width;
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -108,6 +149,15 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
         );
     });
     width
+}
+
+/// The widest piece of `text` that has no place to break. Chinese and Japanese break between any two characters.
+pub(super) fn longest_word(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
+    })
+    .map(|word| measure(window, word, size, weight))
+    .fold(px(0.), Pixels::max)
 }
 
 /// Max-content and min-content widths of a label column: the title line and the description as one line,
@@ -130,13 +180,9 @@ pub(super) fn label_extent(
     let widest = measure(window, drawn, 16., 500.)
         .max(measure(window, &text, 14., 400.).min(description_cap));
     let max_content = (measure(window, drawn, 16., 500.) + badge_width).max(widest);
-    let mut min_content = badge_width;
-    for word in drawn.split_whitespace() {
-        min_content = min_content.max(measure(window, word, 16., 500.));
-    }
-    for word in text.split_whitespace() {
-        min_content = min_content.max(measure(window, word, 14., 400.));
-    }
+    let min_content = badge_width
+        .max(longest_word(window, drawn, 16., 500.))
+        .max(longest_word(window, &text, 14., 400.));
     (max_content, min_content)
 }
 

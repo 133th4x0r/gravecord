@@ -2480,7 +2480,7 @@ impl Root {
                 this.border_b_1().border_color(color("--border-strong"))
             })
             .child(icon("nitro_wheel", 24., "--text-strong"))
-            .child(div().min_w_0().ml(px(24.)).flex().gap(px(20.)).children(nav_items))
+            .child(nav_tabs(nav_items).ml(px(24.)))
             .child(div().flex_1())
             .child(
                 div()
@@ -3061,6 +3061,20 @@ pub(super) fn custom_lock(
         || (animated && !tier.has(premium::Feature::AnimatedEmojis))
 }
 
+/// The tabs of the bar, 20px apart. In a narrow window the gaps go down to 8px before a tab's name ends in an ellipsis.
+fn nav_tabs(tabs: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
+    div()
+        .min_w_0()
+        .flex()
+        .children(tabs.into_iter().enumerate().flat_map(|(index, tab)| {
+            let mut gap = div().w(px(20.)).min_w(px(8.));
+            gap.style().flex_shrink = Some(1000.);
+            [(index > 0).then(|| gap.into_any_element()), Some(tab)]
+                .into_iter()
+                .flatten()
+        }))
+}
+
 /// The stage of the hero: the pictures at their places, the words from 120px down and 80px free below them, 400px for
 /// a headline of two lines. As `container_7kecEM` it has no height of its own: more lines make it higher.
 fn hero_stage(pictures: impl IntoIterator<Item = gpui::Div>, words: gpui::Div) -> gpui::Div {
@@ -3081,6 +3095,37 @@ fn hero_stage(pictures: impl IntoIterator<Item = gpui::Div>, words: gpui::Div) -
 #[cfg(all(test, feature = "capture"))]
 mod hero_tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_gaps_of_the_tabs_shrink_before_the_tabs(cx: &mut gpui::TestAppContext) {
+        for (room, tab, gap) in [(400., 60., 20.), (208., 60., 14.), (160., 48., 8.)] {
+            let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                let tabs = (0..3).map(|index| {
+                    div()
+                        .min_w_0()
+                        .w(px(60.))
+                        .debug_selector(move || format!("tab{index}"))
+                        .child("1")
+                        .into_any_element()
+                });
+                div()
+                    .w(px(room))
+                    .flex()
+                    .child(nav_tabs(tabs))
+                    .into_any_element()
+            });
+            let first = cx.debug_bounds("tab0").expect("the first tab");
+            let next = cx.debug_bounds("tab1").expect("the second tab");
+            assert!(
+                (first.size.width - px(tab)).abs() <= px(1.),
+                "{room}: {first:?}"
+            );
+            assert!(
+                (next.left() - first.right() - px(gap)).abs() <= px(1.),
+                "{room}: {next:?}"
+            );
+        }
+    }
 
     #[gpui::test]
     fn a_long_headline_makes_the_hero_higher(cx: &mut gpui::TestAppContext) {

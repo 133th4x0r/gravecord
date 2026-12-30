@@ -366,5 +366,11 @@ mod window_tests {
         crate::plugins::update(|state| state.set_enabled(ID, false));
         set_color_hex(PERSON, None);
         assert_eq!(custom, (false, false));
+        // The inbox names a message's author by the message's own server, whichever is open.
+        root.update(cx, |root, _| {
+            root.guild = None;
+            assert!(root.name_gradient_in(Some(100), PERSON, false).is_some());
+            assert!(root.name_gradient_in(None, PERSON, false).is_none());
+        });
     }
 }

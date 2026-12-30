@@ -2192,6 +2192,7 @@ impl Root {
         let field = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
+            editor.set_keeps_text(true);
             // `ZwWruY`.
             editor.set_placeholder_message("The debate is over: diet is better than regular");
             editor.set_text(&topic);

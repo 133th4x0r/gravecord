@@ -258,6 +258,7 @@ fn field_editor(
         style.line_height = line_height;
         style.placeholder = "--input-placeholder-text-default".into();
         let mut editor = Editor::new(style, cx);
+        editor.set_keeps_text(true);
         if area {
             editor.set_enter_inserts_newline(true);
         } else {

@@ -1175,7 +1175,7 @@ impl Root {
             return;
         };
         if self.guild == Some(guild) && nickname.is_empty() {
-            rows.push(self.channel_row(channel, cx));
+            rows.push(self.channel_row(channel, true, cx));
             if channel.kind == ChannelKind::Text || channel.is_forum() {
                 rows.extend(self.thread_rows(channel.id, cx));
             }

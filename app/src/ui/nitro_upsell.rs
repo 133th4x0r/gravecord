@@ -396,9 +396,10 @@ impl Root {
                                                         } else {
                                                             seg.split_inclusive(' ')
                                                                 .map(|tok| {
-                                                                    div()
-                                                                        .child(tok.to_owned())
-                                                                        .into_any_element()
+                                                                    super::dm::line_word(
+                                                                        tok.to_owned(),
+                                                                    )
+                                                                    .into_any_element()
                                                                 })
                                                                 .collect()
                                                         }

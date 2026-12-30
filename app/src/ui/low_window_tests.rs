@@ -111,11 +111,44 @@ fn check(app: &mut TestAppContext) {
     assert!(out.is_empty(), "{out:#?}");
 }
 
+/// The buttons of the monetization terms stay whole, however low the window is.
+fn check_terms_buttons(app: &mut TestAppContext) {
+    for height in [600., 400.] {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        root.update(app, |root, cx| {
+            root.script_monetization_terms("error", cx);
+        });
+        let (_, cx) = app.add_window_view(|_, _| Host {
+            root,
+            layer: |root, _, cx| root.monetization_terms_layer(cx),
+        });
+        cx.simulate_resize(size(px(940.), px(height)));
+        cx.run_until_parked();
+        let accept = cx
+            .debug_bounds("monetization-terms-accept")
+            .expect("the button");
+        assert_eq!(accept.size.height, px(36.), "{height}");
+        // 8px to the window's edge, the card's border and the footer's 14px.
+        assert!(accept.bottom() <= px(height - 22.), "{height}: {accept:?}");
+    }
+}
+
+#[test]
+fn the_buttons_of_the_monetization_terms_stay_in_view() {
+    run(check_terms_buttons);
+}
+
 #[test]
 fn a_dialog_higher_than_the_window_shrinks_to_it() {
+    run(check);
+}
+
+fn run(check: fn(&mut TestAppContext)) {
     std::thread::Builder::new()
         .stack_size(128 << 20)
-        .spawn(|| {
+        .spawn(move || {
             let mut app = TestAppContext::single();
             check(&mut app);
             app.run_until_parked();

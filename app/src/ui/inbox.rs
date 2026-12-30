@@ -1156,7 +1156,11 @@ impl Root {
                                 message.author.id,
                                 "--text-strong",
                             ))
-                            .child(self.guild_display_name_in(guild, &message.author)),
+                            .child(self.message_name_in(
+                                guild,
+                                format!("inbox-name-{}", message.id),
+                                &message.author,
+                            )),
                     )
                     .children(self.message_author_tag(message, cx))
                     .child(

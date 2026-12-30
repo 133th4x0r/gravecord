@@ -126,6 +126,7 @@ fn ensure_input_editor(cx: &mut Context<Root>, target_name: &str) -> Entity<Edit
         let ph = format!("Review @{target_name}...");
         let ed = cx.new(|cx| {
             let mut e = Editor::new(editor_style(), cx);
+            e.set_keeps_text(true);
             e.set_single_line(true);
             e.set_placeholder(ph);
             e

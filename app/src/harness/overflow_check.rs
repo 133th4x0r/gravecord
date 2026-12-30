@@ -9,6 +9,7 @@
 //! - `spill`: past the edge of any other element it is in;
 //! - `over`: on top of another text or an icon in the same box;
 //! - `window`: past the edge of the window;
+//! - `broken`: a word goes on in the next row, because its box is narrower than the word;
 //! - `short`: ended with "…" (not a fault by itself: a button or a menu may have to grow).
 //!
 //! The same is asked of icons and of boxes with an edge of their own, whose text is then `(box)` or `(icon)`. What
@@ -16,8 +17,14 @@
 
 /// Rounding, and the side bearing of the last letter.
 const SLACK: f32 = 1.;
-/// Rows of one paragraph stand closer than the height of their tallest letters.
+/// Rows of one paragraph stand closer than the height of their tallest letters: by this many px, or by this part of
+/// the lower row where the letters are large.
 const OVERLAP: f32 = 3.;
+const OVERLAP_PART: f32 = 0.3;
+/// The height of a row of the interface font for a font size of 1.
+const ROW: f32 = 1.235;
+/// The width of the narrowest letters a long word is made of, for a font size of 1.
+const LETTER: f32 = 0.4;
 /// Pictures up to this size are icons, which no text may cover.
 const ICON: f32 = 32.;
 
@@ -131,6 +138,33 @@ impl Finding {
             self.rect.w,
             self.rect.h,
         )
+    }
+}
+
+impl Text {
+    /// By how much the longest word is wider than the widest row, at least. Scripts that break between any two letters
+    /// and links have no such words.
+    fn broken(&self) -> Option<f32> {
+        let mut tops: Vec<i32> = self.rows.iter().map(|row| row.y.round() as i32).collect();
+        tops.sort_unstable();
+        tops.dedup();
+        let anywhere = |ch: char| matches!(ch, '\u{900}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..);
+        if tops.len() < 2 || self.text.contains("://") || self.text.chars().any(anywhere) {
+            return None;
+        }
+        let words = || {
+            self.text
+                .split(|ch: char| {
+                    ch.is_whitespace()
+                        || matches!(ch, '-' | '/' | '\u{ad}' | '\u{200b}'..='\u{2015}')
+                })
+                .filter(|word| !word.is_empty())
+        };
+        let longest = words().map(|word| word.chars().count()).max()?;
+        let widest = self.rows.iter().map(|row| row.w).reduce(f32::max)?;
+        let least = longest as f32 * self.rows[0].h / ROW * LETTER;
+        (tops.len() > words().count() || (longest > 4 && least > widest))
+            .then_some((least - widest).max(SLACK))
     }
 }
 
@@ -274,6 +308,9 @@ impl Frame {
             if shortened {
                 push("short", 0., false, String::new());
             }
+            if let Some(px) = text.broken() {
+                push("broken", px, false, String::new());
+            }
         }
         for (index, element) in self.boxes.iter().enumerate() {
             if !(element.painted || element.picture)
@@ -306,8 +343,11 @@ impl Frame {
             let hit = |other: &Rect| {
                 text.rows
                     .iter()
-                    .map(|row| row.overlap(other))
-                    .filter(|(across, down)| *across > SLACK * 2. && *down > OVERLAP)
+                    .map(|row| (row.overlap(other), row.h.min(other.h) * OVERLAP_PART))
+                    .filter(|((across, down), part)| {
+                        *across > SLACK * 2. && *down > OVERLAP.max(*part)
+                    })
+                    .map(|(overlap, _)| overlap)
                     .map(|(across, _)| across)
                     .reduce(f32::max)
             };
@@ -419,9 +459,36 @@ mod tests {
     #[test]
     fn rows_taller_than_a_fixed_height_are_found() {
         let mut frame = menu(120.);
+        frame.texts[0].text = "Kamera Ayarları".to_owned();
         frame.texts[0].rows = vec![rect(116., 104., 120., 16.), rect(116., 134., 120., 16.)];
         assert_eq!(kinds(&frame), ["wide"]);
         assert!(frame.check()[0].down);
+    }
+
+    #[test]
+    fn a_word_that_goes_on_in_the_next_row_is_found() {
+        let rows = |width: f32, count: usize| -> Vec<Rect> {
+            (0..count)
+                .map(|row| rect(0., row as f32 * 20., width, 19.8))
+                .collect()
+        };
+        let broken = |text: &str, width: f32, count: usize| {
+            let text = Text {
+                rows: rows(width, count),
+                text: text.to_owned(),
+                ..Text::default()
+            };
+            text.broken().is_some()
+        };
+        // "An / ual / me / nte" and "Пользовательск / ие".
+        assert!(broken("Anualmente", 22., 4));
+        assert!(broken("Пользовательские", 115., 2));
+        // The word is longer than the row, beside a short one that fills up the rows.
+        assert!(broken("de Anualmente a", 40., 3));
+        assert!(!broken("Anualmente", 85., 1));
+        assert!(!broken("Оригінальний формат", 98., 2));
+        assert!(!broken("https://discord.com/feature/family-center", 90., 4));
+        assert!(!broken("เลยกำหนดการแจ้งเตือน", 60., 2));
     }
 
     #[test]

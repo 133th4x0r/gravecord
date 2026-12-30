@@ -48,7 +48,7 @@ pub(in crate::ui) fn claim_partner_reward_request(promo_id: &str) -> Request {
     }
 }
 
-/// A tier's name, how many gifts reach it and its art.
+/// The tiers of the Gifting Badge. The name is the server's own (`t.name`, module 158935 `dQ`), not a message.
 const TIERS: [(&str, &str, &str); 6] = [
     ("Patron", "1", "gift-box"),
     ("Champion", "2", "gift-champion"),
@@ -116,8 +116,8 @@ impl Root {
                         .flex_col()
                         .items_center()
                         .text_center()
-                        .child(text(dc_intl::tr(name), 14., 18., 600., "--text-muted"))
-                        .child(text(dc_intl::msg!("qvx9E4", count = count), 12., 16., 400., "--text-muted")),
+                        .child(text(*name, 14., 18., 600., "--text-muted"))
+                        .child(text(*count, 12., 16., 400., "--text-muted")),
                 );
         }
         card = card.child(

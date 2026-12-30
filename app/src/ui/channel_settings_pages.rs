@@ -117,6 +117,16 @@ pub(super) fn under_lockdown(invites_until: Option<&String>, dms_until: Option<&
 }
 
 impl Root {
+    /// The Create Webhook button of a channel's Integrations page.
+    pub(super) fn create_channel_webhook(&mut self, channel: Id) {
+        let name = WEBHOOK_NAMES[(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
+        self.create_once(
+            format!("channel-webhook-created:{channel}"),
+            format!("/channels/{channel}/webhooks"),
+            serde_json::json!({"name": name}),
+        );
+    }
+
     /// The `server-lockdown` item of module 664967 (the server header menu and the server context menu): shown in a
     /// Community server to a member holding any of `Sz` (`shouldShowIncidentActions` of module 585510), labelled Edit
     /// Security Actions while a pause runs (`isUnderLockdown`) and Security Actions otherwise. `Some(lockdown)` when
@@ -745,6 +755,7 @@ impl Root {
             .and_then(|body| body.as_array().cloned())
             .unwrap_or_default();
         let now = chrono::Utc::now().timestamp_millis();
+        let extra = super::server_settings_pages::uses_column_extra(cx);
         let guild = self.guild_of_channel(channel);
         let column = |width: f32| div().w(px(width)).flex_none();
         let head = |text: &'static str, width: f32| {
@@ -785,7 +796,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .child(
-                        column(210.)
+                        column(210. - extra)
                             .flex()
                             .items_center()
                             .gap(px(12.))
@@ -806,7 +817,7 @@ impl Root {
                             ),
                     )
                     .child(column(162.).child(self.invite_source_cell(&code, &invite, cx)))
-                    .child(column(68.).child(mono(if max > 0 {
+                    .child(column(68. + extra).child(mono(if max > 0 {
                         format!("{uses}/{max}")
                     } else {
                         uses.to_string()
@@ -965,7 +976,7 @@ impl Root {
                     .child(
                         div()
                             .flex()
-                            .child(head(dc_intl::t("EgHyKy"), 203.))
+                            .child(head(dc_intl::t("EgHyKy"), 203. - extra))
                             .child(head(
                                 if has_linked {
                                     dc_intl::t("l7VISQ")
@@ -974,7 +985,7 @@ impl Root {
                                 },
                                 163.,
                             ))
-                            .child(head(dc_intl::t("erWrmA"), 71.).pr(px(8.)).truncate())
+                            .child(head(dc_intl::t("erWrmA"), 71. + extra))
                             .child(head(dc_intl::t("1aM27d"), 121.))
                             .child(head(dc_intl::t("LPJmL/"), 102.)),
                     )
@@ -1110,13 +1121,7 @@ impl Root {
                     count(webhooks, "webhook", "webhooks"),
                     button("channel-create-webhook", dc_intl::t("eHUWKg"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let name = WEBHOOK_NAMES[(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
-                            let _ = this.requests.send(Request::Rest {
-                                key: Some(format!("channel-webhook-created:{channel}")),
-                                method: reqwest::Method::POST,
-                                route: format!("/channels/{channel}/webhooks"),
-                                body: Some(serde_json::json!({"name": name})),
-                            });
+                            this.create_channel_webhook(channel);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1926,6 +1931,7 @@ impl Root {
         }
         let field = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
             editor.set_placeholder_key("V2pZRh");
             editor

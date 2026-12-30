@@ -120,6 +120,7 @@ impl Root {
             }
             let editor = cx.new(|cx| {
                 let mut e = Editor::new(super::super::editor_style(), cx);
+                e.set_keeps_text(true);
                 e.set_text(current_hex);
                 e.set_placeholder("313338".to_owned());
                 e
