@@ -4833,7 +4833,7 @@ impl Root {
             camera_button
         };
         // Module 970636: `onPopoutClick` is null without a camera, so neither the chevron nor the right click is there.
-        let camera_there = !super::settings::voice_camera::cameras().is_empty();
+        let camera_there = self.has_camera(cx);
         let camera_open = self.vv.menu == Some(Menu::Camera);
         let camera_button = if camera_there {
             self.bar_button_menu(camera_button, "call-camera", Menu::Camera, cx)

@@ -471,7 +471,7 @@ impl Root {
             ButtonKind::Primary,
         );
         let in_call = self.call.as_ref().is_some_and(|call| call.camera);
-        if in_call || !self.voice.camera.devices.is_empty() || !cameras().is_empty() {
+        if in_call || !self.voice.camera.devices.is_empty() || self.has_camera(cx) {
             return div()
                 .id("camera-test")
                 .on_click(cx.listener(|this, _, _, cx| this.camera_test_start(cx)))

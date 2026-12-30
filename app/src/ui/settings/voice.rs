@@ -2839,6 +2839,11 @@ impl Root {
         Vec::new()
     }
 
+    /// Whether there is a camera, for a view. Until the first list is made, the machine is taken to have one.
+    pub(in crate::ui) fn has_camera(&self, cx: &mut Context<Self>) -> bool {
+        !self.cameras(cx).is_empty() || self.voice.listing_cameras.get()
+    }
+
     /// `voice_microphone_input_select` / `voice_speakers_output_select` (625841 with 74848's options).
     fn device_select(&self, side: Side, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let devices = self.audio_devices(cx);
@@ -3614,10 +3619,16 @@ mod tests {
                 root.update(cx, |root, cx| {
                     assert_eq!(Some(root.audio_devices(cx)), kept);
                     assert!(!root.voice.listing.get());
-                    root.cameras(cx);
+                    let there = root.has_camera(cx);
+                    if root.voice.listing_cameras.get() {
+                        assert!(there && root.cameras(cx).is_empty());
+                    }
                 });
                 cx.run_until_parked();
                 assert!(dc_voice::cameras_listed());
+                root.update(cx, |root, cx| {
+                    assert_eq!(root.has_camera(cx), !root.cameras(cx).is_empty());
+                });
             })
             .unwrap()
             .join()
