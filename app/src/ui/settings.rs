@@ -3273,8 +3273,8 @@ impl Root {
                         self.nested_header(panel.title(), cx)
                     } else if let Some(subpage) = nested_subpage {
                         self.nested_header_with_parent(
-                            subpage.parent_label(),
-                            subpage.title(),
+                            dc_intl::tr(subpage.parent_label()),
+                            dc_intl::tr(subpage.title()),
                             false,
                             cx,
                         )

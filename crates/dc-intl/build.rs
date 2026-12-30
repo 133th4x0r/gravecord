@@ -1,7 +1,10 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[path = "src/own.rs"]
+mod own;
 
 #[derive(Clone, Copy)]
 struct RawEntry {
@@ -256,8 +259,47 @@ fn parse_entries(text: &str) -> Vec<RawEntry> {
     entries
 }
 
+/// The table of `entries`, each in the source `source_idx`.
+fn write_entries(writer: &mut impl Write, entries: &[(u8, RawEntry)]) {
+    writeln!(writer, "&[").expect("write entries header");
+    for (source_idx, entry) in entries {
+        writeln!(
+            writer,
+            "Entry {{ key_off: {}, raw_off: {}, raw_len: {}, source_idx: {source_idx}, key_len: {} }},",
+            entry.key_off, entry.raw_off, entry.raw_len, entry.key_len
+        )
+        .expect("write entry");
+    }
+    write!(writer, "]").expect("write entries footer");
+}
+
+fn key_in(text: &str, entry: RawEntry) -> &str {
+    &text[entry.key_off as usize..][..entry.key_len as usize]
+}
+
+/// The catalog JSON of a file of own messages, and the messages that are plain text, as (text, key) sorted by text.
+fn own_catalog(path: &Path) -> (String, Vec<(String, String)>) {
+    let shown = path.display();
+    println!("cargo:rerun-if-changed={shown}");
+    let file = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {shown}: {error}"));
+    let messages = own::read(&file).unwrap_or_else(|error| panic!("{shown}: {error}"));
+    let mut values = Vec::new();
+    let mut texts = Vec::new();
+    for (key, message) in messages {
+        let value = own::json(message).unwrap_or_else(|error| panic!("{shown}: {key}: {error}"));
+        values.push(format!("{}:{value}", own::quoted(key)));
+        if let Ok(Some(text)) = own::literal(message) {
+            texts.push((text, key.to_owned()));
+        }
+    }
+    texts.sort();
+    (format!("{{{}}}", values.join(",")), texts)
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/own.rs");
+    println!("cargo:rerun-if-changed=data/own");
     println!("cargo:rerun-if-changed=data/en-US.json.zst");
     let compressed = fs::read("data/en-US.json.zst").expect("read data/en-US.json.zst");
     let decoded = zstd::decode_all(&compressed[..]).expect("decompress data/en-US.json.zst");
@@ -265,19 +307,40 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("en-US.json"), text.as_bytes()).expect("write OUT_DIR/en-US.json");
 
-    let entries = parse_entries(text);
+    let own_folder = Path::new("data/own");
+    let (own_text, own_literals) = own_catalog(&own_folder.join("en-US.txt"));
+    fs::write(out_dir.join("own-en-US.json"), &own_text).expect("write OUT_DIR/own-en-US.json");
+    let mut entries: Vec<(u8, RawEntry)> = parse_entries(text).into_iter().map(|entry| (0, entry)).collect();
+    entries.extend(parse_entries(&own_text).into_iter().map(|entry| (1, entry)));
+    let key_of = |(source, entry): (u8, RawEntry)| key_in(if source == 0 { text } else { &own_text }, entry);
+    entries.sort_by(|a, b| key_of(*a).cmp(key_of(*b)));
     let table_path = out_dir.join("en-US-entries.rs");
     let file = File::create(&table_path).expect("create OUT_DIR/en-US-entries.rs");
     let mut writer = BufWriter::with_capacity(256 * 1024, file);
-    writeln!(writer, "&[").expect("write entries header");
-    for entry in entries {
-        writeln!(
-            writer,
-            "Entry {{ key_off: {}, raw_off: {}, raw_len: {}, source_idx: 0, key_len: {} }},",
-            entry.key_off, entry.raw_off, entry.raw_len, entry.key_len
-        )
-        .expect("write entry");
-    }
-    writeln!(writer, "]").expect("write entries footer");
+    write_entries(&mut writer, &entries);
     writer.flush().expect("flush OUT_DIR/en-US-entries.rs");
+
+    // The other languages of the own messages, and the plain English ones by their text.
+    let mut locales: Vec<PathBuf> = fs::read_dir(own_folder)
+        .expect("read data/own")
+        .map(|file| file.expect("read data/own").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .collect();
+    locales.sort();
+    let mut writer = BufWriter::new(File::create(out_dir.join("own.rs")).expect("create OUT_DIR/own.rs"));
+    writeln!(writer, "&[").expect("write OUT_DIR/own.rs");
+    for path in locales {
+        let locale = path.file_stem().and_then(|name| name.to_str()).expect("a locale's name");
+        if locale == "en-US" {
+            continue;
+        }
+        let (json, _) = own_catalog(&path);
+        let entries: Vec<(u8, RawEntry)> = parse_entries(&json).into_iter().map(|entry| (0, entry)).collect();
+        write!(writer, "Own {{ locale: {locale:?}, json: &[{json:?}], entries: ").expect("write OUT_DIR/own.rs");
+        write_entries(&mut writer, &entries);
+        writeln!(writer, " }},").expect("write OUT_DIR/own.rs");
+    }
+    writeln!(writer, "]").expect("write OUT_DIR/own.rs");
+    writer.flush().expect("flush OUT_DIR/own.rs");
+    fs::write(out_dir.join("own-texts.rs"), format!("&{own_literals:?}")).expect("write OUT_DIR/own-texts.rs");
 }

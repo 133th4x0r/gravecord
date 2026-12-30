@@ -130,14 +130,14 @@ pub fn linked(parts: &[(&str, Style)]) -> Vec<(String, Style, usize)> {
     // A lone link with a literal message of its own takes that one, below.
     let whole = match parts {
         [(text, Style::Link)] => matches!(
-            crate::resolve(text.trim(), catalog),
+            crate::resolve(text.trim(), locale, catalog),
             Resolved::Unknown
         ),
         _ => parts.len() > 1,
     };
     if whole
         && let Some(key) = key_of(parts)
-        && let Some(message) = catalog.and_then(|catalog| catalog.get(key))
+        && let Some((_, message)) = crate::translated(locale, catalog, key)
         && let Some(english) = crate::en_us().get(key)
     {
         let names: Vec<String> = english.nodes.iter().filter_map(link_name).collect();
@@ -179,7 +179,7 @@ pub fn linked(parts: &[(&str, Style)]) -> Vec<(String, Style, usize)> {
         .zip(&places)
         .map(|((text, style), place)| {
             let core = text.trim();
-            let shown = match crate::resolve(core, catalog) {
+            let shown = match crate::resolve(core, locale, catalog) {
                 Resolved::One(found) | Resolved::Ambiguous(found) if !core.is_empty() => {
                     let lead = &text[..text.len() - text.trim_start().len()];
                     let tail = &text[text.trim_end().len()..];

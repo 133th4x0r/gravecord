@@ -317,86 +317,58 @@ fn filter_plugins(
 fn no_plugins_line(query: &str) -> String {
     let built_in = plugins::native::built_in_like(query);
     if built_in.is_empty() {
-        return "No plugins meet the search criteria.".to_owned();
+        return dc_intl::tr("No plugins meet the search criteria.").to_owned();
     }
     built_in
         .iter()
-        .map(|(name, how)| format!("{name} is built into gravecord: {how}."))
+        .map(|(name, how)| dc_intl::msg!("plugins.native", name = name, how = dc_intl::tr(how)))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// The report of an import, in words.
 fn report_lines(report: &Report) -> Vec<String> {
-    let mut lines = vec![format!(
-        "Imported {} plugin{} ({} turned on).",
-        report.ported.len(),
-        if report.ported.len() == 1 { "" } else { "s" },
-        report.turned_on
+    let count = |key: &str, count: usize| dc_intl::format(key, &[("count", count.into())]);
+    let mut lines = vec![dc_intl::format(
+        "plugins.imported",
+        &[("count", report.ported.len().into()), ("on", report.turned_on.into())],
     )];
     if !report.kept.is_empty() {
-        lines.push(format!(
-            "{} plugin{} it turns on {} not built in yet. Their settings are kept and apply once {} built in.",
-            report.kept.len(),
-            if report.kept.len() == 1 { "" } else { "s" },
-            if report.kept.len() == 1 { "is" } else { "are" },
-            if report.kept.len() == 1 { "it is" } else { "they are" },
-        ));
+        lines.push(count("plugins.imported-later", report.kept.len()));
     }
     if !report.built_in.is_empty() {
-        lines.push(format!(
-            "Built into gravecord, no plugin needed: {}.",
-            report.built_in.join(", ")
-        ));
+        lines.push(dc_intl::msg!("plugins.imported-native", names = report.built_in.join(", ")));
     }
     if !report.invalid.is_empty() {
-        lines.push(format!(
-            "Settings this version cannot hold, left as they were: {}.",
-            report.invalid.join(", ")
-        ));
+        lines.push(dc_intl::msg!("plugins.imported-invalid", names = report.invalid.join(", ")));
     }
     if let Some(people) = report
         .voice_totals
         .as_ref()
         .and_then(|totals| totals.as_object())
     {
-        lines.push(format!(
-            "VoiceStats: voice time with {} {}.",
-            people.len(),
-            if people.len() == 1 {
-                "person"
-            } else {
-                "people"
-            }
-        ));
+        lines.push(count("plugins.imported-voice", people.len()));
     }
     if let Some(accounts) = report
         .pinned_categories
         .as_ref()
         .and_then(|categories| categories.as_object())
     {
-        let count: usize = accounts
+        let categories = accounts
             .values()
             .filter_map(|list| Some(list.as_array()?.len()))
             .sum();
-        lines.push(format!(
-            "PinDMs: {count} {}.",
-            if count == 1 { "category" } else { "categories" }
-        ));
+        lines.push(count("plugins.imported-pins", categories));
     }
     if let Some(icons) = report
         .folder_icons
         .as_ref()
         .and_then(|icons| icons.as_object())
     {
-        lines.push(format!(
-            "CustomFolderIcons: the icons of {} {}.",
-            icons.len(),
-            if icons.len() == 1 { "folder" } else { "folders" }
-        ));
+        lines.push(count("plugins.imported-icons", icons.len()));
     }
     for skipped in &report.skipped {
-        lines.push(format!("Not imported: {skipped}."));
+        lines.push(dc_intl::msg!("plugins.imported-skipped", name = skipped));
     }
     lines
 }
@@ -442,7 +414,7 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder("Search plugins".to_owned());
+                editor.set_placeholder_message("Search plugins");
                 editor
             });
             self.settings_extra.mods.search_sub = Some(
@@ -456,7 +428,7 @@ impl Root {
             let tag_editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder("Filter by Tags".to_owned());
+                editor.set_placeholder_message("Filter by Tags");
                 editor
             });
             self.settings_extra.mods.tag_search_sub = Some(cx.subscribe(
@@ -697,22 +669,20 @@ impl Root {
                                             .flex_wrap()
                                             .items_baseline()
                                             .gap(px(8.))
-                                            .child(label("Enable plugins"))
+                                            .child(label(dc_intl::tr("Enable plugins")))
                                             .child(
                                                 div()
                                                     .text_size(px(13.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-muted"))
                                                     .child(if state.master {
-                                                        format!("{enabled_count} of {total_count} on")
+                                                        dc_intl::msg!("plugins.count-on", on = enabled_count, total = total_count)
                                                     } else {
-                                                        "All off".to_owned()
+                                                        dc_intl::tr("All off").to_owned()
                                                     }),
                                             ),
                                     )
-                                    .child(subtle(
-                                        "Off turns every plugin off at once. Each plugin keeps its own switch for when this is on again.",
-                                    )),
+                                    .child(subtle(dc_intl::t("plugins.enable-about"))),
                             )
                             .child(master_switch)
                             .into_any_element(),
@@ -750,8 +720,8 @@ impl Root {
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
-                                .child(label("Backup & Restore"))
-                                .child(subtle("Import or export your plugin settings.")),
+                                .child(label(dc_intl::tr("Backup & Restore")))
+                                .child(subtle(dc_intl::tr("Import or export your plugin settings."))),
                         )
                         .child(mask_icon(
                             "settings_chevron",
@@ -1161,7 +1131,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .text_color(color("--text-muted"))
-                        .child("No tags match.")
+                        .child(dc_intl::tr("No tags match."))
                         .into_any_element()
                 } else {
                     let rows: Vec<AnyElement> = matched_tags
@@ -1315,7 +1285,7 @@ impl Root {
             format!("plugin-fav-tip-{id}"),
             super::super::tooltip::Tip::text(
                 if favorited {
-                    "Remove Favorite"
+                    dc_intl::tr("Remove Favorite")
                 } else {
                     dc_intl::tr("Favorite")
                 },
@@ -1426,7 +1396,7 @@ impl Root {
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .text_color(color("--text-feedback-warning"))
-                                        .child("Not running, all plugins are off"),
+                                        .child(dc_intl::tr("Not running, all plugins are off")),
                                 )
                             })
                             .when(is_plugin_new(id), |hdr| {
@@ -1449,9 +1419,9 @@ impl Root {
                             .line_height(px(16.))
                             .text_color(color("--text-muted"))
                             .child(if def.origin == Origin::Gravecord {
-                                "Made for gravecord".to_owned()
+                                dc_intl::tr("Made for gravecord").to_owned()
                             } else {
-                                format!("Based on {}'s {}", def.origin.name(), def.source)
+                                dc_intl::msg!("plugins.based-on", origin = def.origin.name(), name = def.source)
                             }),
                     )
                     // Vencord's plugin modal names the original's authors; here they follow its source.
@@ -1461,7 +1431,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-muted"))
-                                .child(dc_intl::msg!("qnimbL", username = def.authors.join(", "))),
+                                .child(dc_intl::msg!("plugins.authors", names = def.authors.join(", "))),
                         )
                     }),
             )
@@ -1511,7 +1481,7 @@ impl Root {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(color("--text-feedback-warning"))
-                    .child(format!("Nothing to act on here yet: {why}."))
+                    .child(dc_intl::msg!("plugins.idle", why = dc_intl::tr(why)))
             });
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
@@ -2069,15 +2039,14 @@ impl Root {
             .as_ref()
             .map(|outcome| match outcome {
                 Ok(report) => report_lines(report),
-                Err(error) => vec![error.clone()],
+                Err(error) => vec![dc_intl::tr(error).to_owned()],
             });
         let failed = matches!(self.settings_extra.mods.outcome, Some(Err(_)));
         vec![
             heading(dc_intl::t("90bIv9")),
             row(
-                "Import a backup",
-                "An Equicord or Vencord backup (their Backup & Restore page, Export Settings), or a file exported here. \
-                 Only plugin settings are read; plugins it does not name keep their settings.",
+                dc_intl::tr("Import a backup"),
+                dc_intl::t("plugins.import-about"),
                 self.settings_stop(
                     div()
                         .id("mods-import-press")
@@ -2115,8 +2084,8 @@ impl Root {
             divider(),
             heading(dc_intl::tr("Export")),
             row(
-                "Export plugin settings",
-                "Saves which plugins are on and their settings to a file that can be imported here again.",
+                dc_intl::tr("Export plugin settings"),
+                dc_intl::t("plugins.export-about"),
                 self.settings_stop(
                     div()
                         .id("mods-export-press")
@@ -2131,7 +2100,7 @@ impl Root {
             ),
             div()
                 .when_some(self.settings_extra.mods.exported.clone(), |this, path| {
-                    this.mt(px(16.)).child(subtle(format!("Saved to {path}")))
+                    this.mt(px(16.)).child(subtle(dc_intl::msg!("plugins.saved-to", path = path)))
                 })
                 .into_any_element(),
         ]
@@ -2194,7 +2163,7 @@ impl Root {
                 if saved {
                     this.settings_extra.mods.exported = Some(path.display().to_string());
                 } else {
-                    this.show_app_toast("The file could not be saved.", cx);
+                    this.show_app_toast(dc_intl::tr("The file could not be saved."), cx);
                 }
                 cx.notify();
             });
@@ -2487,9 +2456,9 @@ fn list_row_title(
         return name.to_owned();
     }
     if is_trailing_empty {
-        return "New row".to_owned();
+        return dc_intl::tr("New row").to_owned();
     }
-    format!("Row {}", row_index + 1)
+    dc_intl::msg!("plugins.row", number = row_index + 1)
 }
 
 #[cfg(test)]

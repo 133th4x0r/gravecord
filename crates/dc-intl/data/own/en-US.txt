@@ -1,0 +1,138 @@
+# gravecord's own texts, the ones no official message has. The form is described in src/own.rs. A new text goes here
+# and into every other file of this folder; a literal given to `tr` needs no more than that.
+
+# The window shown while an update found at launch installs.
+splash.installing = Installing updates…
+splash.installing-one = Installing update {current} of {total}…
+splash.downloading = Downloading updates…
+splash.downloading-one = Downloading update {current} of {total}…
+splash.starting = Starting…
+splash.checking = Checking for updates…
+splash.slow = Connection slow — waiting…
+splash.progress = {percent}% • {done} / {total} MB
+splash.progress-mb = {percent}% • {done} / {total} MB • {speed} MB/s
+splash.progress-kb = {percent}% • {done} / {total} MB • {speed} KB/s
+splash.preparing = Preparing installer…
+splash.open-anyway = Open anyway
+splash.title = gravecord Updater
+
+# Updates, in Settings > Gravecord and where one is started.
+update.ready-newer = Version {version} is ready. Downloading newer version ({percent}% of {size} MB).
+update.ready-checking = Version {version} is ready. Checking for a newer update...
+update.ready-failed = Version {version} is ready. Last check failed: {error}.
+update.ready = Version {version} is ready. Restart to install it. Gravecord opens again on its own.
+update.restart = Restart to Update
+update.downloading-percent = Downloading {percent}%
+update.downloading = Downloading...
+update.downloading-version = Downloading version {version}. Checked and verified before it can be installed.
+update.downloaded = {percent}% of {size} MB.
+update.checking = Checking...
+update.checking-note = Checking for updates.
+update.needs-appimage = Updates need the AppImage. This copy was not started from the AppImage, so it is updated by the package or archive it came from.
+update.needs-install = Updates need the installed app. This copy was not started from an install (gravecord-setup.exe), so it cannot replace itself.
+update.not-here = This build does not update itself. Install updates from the package or archive it came from.
+update.check = Check for Updates
+update.check-failed = The last check failed: {error}.
+update.current = Gravecord is up to date.
+update.hourly = Updates are checked every hour.
+update.checked-at = Last checked at {time}.
+update.not-started = The update could not be started.
+update.leaves-voice = Updating gravecord while in a voice channel will cause you to leave briefly. You're probably going to update anyway but, you know, just warning you.
+update.unreachable = the update server could not be reached
+update.no-answer = the update server took too long to answer
+update.broke-off = the connection to the update server broke off
+update.too-many = GitHub takes no more requests from your network for now, the next check is in a while
+
+# Settings > Gravecord.
+gravecord.nightly-build = {version} nightly
+gravecord.stable-build = {version} stable
+gravecord.nightly-build-of = {version} nightly, {day} {month}
+gravecord.stable-build-of = {version} stable, {day} {month}
+gravecord.new-in = New in {version}
+gravecord.new-here = New in this version
+gravecord.releases = All releases
+gravecord.stable = Stable
+gravecord.nightly = Nightly
+gravecord.channel = Update channel
+gravecord.channel-about = Nightly gets fixes first, and new bugs too.
+gravecord.memory = Memory in use
+gravecord.memory-about = What gravecord is using right now.
+gravecord.server = Gravecord server
+gravecord.server-about = Nightly posts, help and suggestions.
+# "Open" as what a button does; the official text of the same word is an adjective in some languages.
+gravecord.open = Open
+
+# Settings > Gravecord > Report a bug.
+report.row = Report a bug
+report.row-about = Save everything needed in one file and send it.
+report.title = Report a Bug
+report.no-log = gravecord has kept no log so far, so a report could not say what went wrong. Keep a log from now on, make the problem happen again, then save the report.
+report.what = Puts the logs, the last crash and your version into one file. Save it soon after the problem. If you had to restart in between, that is fine too.
+report.collecting = Collecting the logs...
+report.where = {name} ({size}) is in {folder}. Attach it to your post.
+report.failed = The report could not be saved: {error}
+report.keep-button = Keep a Log
+report.save-anyway = Save Anyway
+report.save = Save Report
+report.show = Show in Folder
+report.save-new = Save a New One
+report.saved = Report saved
+report.file = Report file
+report.privacy = There is no password, token or message in it. It can name accounts, channels and folders of your PC.
+report.help = Post it in #help
+report.help-about = On the Gravecord server. Say what you did and what happened; a screenshot or video helps too.
+report.help-open = Open #help
+report.github = Or open an issue on GitHub
+report.github-about = Everyone can read it there. A free account is enough.
+report.github-open = Open GitHub
+report.keep = Keep a log
+report.keep-nightly = Always on in nightly versions. It stays on this PC until you send a report.
+report.keep-about = Stays on this PC until you send a report. Nightly versions always keep one.
+report.logs-open = Open Log Folder
+
+# Settings > Plugins.
+plugins.backup = Backup & Restore
+plugins.title = Plugins
+plugins.themes = Themes
+plugins.experiments = Experiments
+plugins.search = Search plugins
+plugins.filter-tags = Filter by Tags
+plugins.no-tags = No tags match.
+plugins.show-favorites = Show Favorites
+plugins.show-enabled = Show Enabled
+plugins.show-disabled = Show Disabled
+plugins.show-new = Show New
+plugins.show-vencord = Show Vencord
+plugins.show-equicord = Show Equicord
+plugins.none = No plugins meet the search criteria.
+plugins.native = {name} is built into gravecord: {how}.
+plugins.enable = Enable plugins
+plugins.count-on = {on} of {total} on
+plugins.all-off = All off
+plugins.enable-about = Off turns every plugin off at once. Each plugin keeps its own switch for when this is on again.
+plugins.remove-favorite = Remove Favorite
+plugins.not-running = Not running, all plugins are off
+plugins.made-here = Made for gravecord
+plugins.based-on = Based on {origin}'s {name}
+plugins.authors = By {names}
+plugins.idle = Nothing to act on here yet: {why}.
+plugins.new-row = New row
+plugins.row = Row {number}
+plugins.backup-about = Import or export your plugin settings.
+plugins.import = Import a backup
+plugins.import-about = An Equicord or Vencord backup (their Backup & Restore page, Export Settings), or a file exported here. Only plugin settings are read; plugins it does not name keep their settings.
+plugins.export = Export plugin settings
+plugins.export-about = Saves which plugins are on and their settings to a file that can be imported here again.
+plugins.saved-to = Saved to {path}
+plugins.not-saved = The file could not be saved.
+plugins.not-read = The file could not be read.
+plugins.too-large = The file is too large to be a plugin backup.
+plugins.not-json = The file is not JSON.
+plugins.imported = Imported {count, plural, one {# plugin} other {# plugins}} ({on} turned on).
+plugins.imported-later = {count, plural, one {# plugin it turns on is not built in yet. Their settings are kept and apply once it is built in.} other {# plugins it turns on are not built in yet. Their settings are kept and apply once they are built in.}}
+plugins.imported-native = Built into gravecord, no plugin needed: {names}.
+plugins.imported-invalid = Settings this version cannot hold, left as they were: {names}.
+plugins.imported-voice = VoiceStats: voice time with {count, plural, one {# person} other {# people}}.
+plugins.imported-pins = PinDMs: {count, plural, one {# category} other {# categories}}.
+plugins.imported-icons = CustomFolderIcons: the icons of {count, plural, one {# folder} other {# folders}}.
+plugins.imported-skipped = Not imported: {name}.

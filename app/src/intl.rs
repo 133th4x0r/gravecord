@@ -173,6 +173,8 @@ static PRELOAD: Mutex<Option<(&'static str, Load)>> = Mutex::new(None);
 /// cache: what is not there yet is left to `apply`.
 pub fn preload() {
     let code = startup_locale();
+    // The update splash opens before any view asks for the locale, and its texts are compiled in.
+    dc_intl::set_locale(code);
     if dc_intl::is_loaded(code) {
         return;
     }
@@ -433,6 +435,54 @@ mod tests {
             })
             .collect();
         assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
+    }
+
+    /// gravecord's own texts have a message too (`crates/dc-intl/data/own`). `tests/intl/later.txt` lists the files that
+    /// still hold some without one; it only gets shorter.
+    #[test]
+    fn every_own_text_has_a_message() {
+        let (sources, rules, catalog) = (sources(), rules(), scan::Catalog::read());
+        let tests = scan::test_files(&sources);
+        let later: std::collections::BTreeSet<&str> =
+            include_str!("../../tests/intl/later.txt").lines().filter(|line| !line.starts_with('#')).collect();
+        let mut open = std::collections::BTreeSet::new();
+        let mut found = Vec::new();
+        for (file, source) in sources.iter().filter(|(file, _)| !tests.contains(*file)) {
+            for text in scan::untranslated(file, source, &rules, &catalog) {
+                if text.kind != scan::Kind::Own {
+                    continue;
+                }
+                open.insert(file.as_str());
+                if !later.contains(file.as_str()) {
+                    found.push(format!("{file}:{} [{}] {:?}", text.literal.line, text.literal.place.name(), text.literal.text));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "give each a line in every file of crates/dc-intl/data/own and look it up with dc_intl::tr or dc_intl::t, or \
+             say in tests/intl/places.txt why nobody reads it: {found:#?}"
+        );
+        let done: Vec<&&str> = later.iter().filter(|file| !open.contains(**file)).collect();
+        assert!(done.is_empty(), "nothing is left in these, take them out of tests/intl/later.txt: {done:#?}");
+    }
+
+    /// An own message is looked up by its key, or by its English text where no official message reads the same.
+    #[test]
+    fn every_own_message_is_used() {
+        let sources = sources();
+        let own: serde_json::Map<String, serde_json::Value> = serde_json::from_str(dc_intl::en_us_json()[1]).unwrap();
+        let texts: std::collections::HashSet<String> =
+            sources.values().flat_map(|source| scan::literals(source)).map(|literal| literal.text).collect();
+        let unused: Vec<&String> = own
+            .keys()
+            .filter(|key| {
+                let by_text = dc_intl::en_us_text(key)
+                    .is_some_and(|text| dc_intl::keys_of(text).any(|known| known == *key) && texts.contains(text));
+                !by_text && !texts.contains(*key)
+            })
+            .collect();
+        assert!(unused.is_empty(), "nothing looks these up: {unused:#?}");
     }
 
     /// `settings/pages.rs` holds en-US texts, so whatever draws a field of it looks the field up.

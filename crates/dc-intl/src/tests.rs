@@ -238,7 +238,8 @@ fn locale_names_are_under_the_hash_of_their_code() {
 fn the_reverse_table_is_the_literal_en_us_messages() {
     // Regenerate with tools/gen-intl.py when this fails.
     let mut literal = 0;
-    en_us().each_message(|key, message| {
+    let official = Catalog::from_static(DEFAULT_LOCALE, vec![EN_US_JSON]).unwrap();
+    official.each_message(|key, message| {
         if let Some(text) = ast::literal(&message.nodes).filter(|text| !text.is_empty()) {
             literal += 1;
             assert!(keys_of(&text).any(|known| known == key), "{key} {text:?}");
@@ -300,27 +301,27 @@ fn a_key_without_a_translation_does_not_count_for_english() {
     let some = Catalog::parse("tr", &[r#"{"laViwx":["Pano"]}"#]).unwrap();
     let some: &'static Catalog = Box::leak(Box::new(some));
     assert!(keys_of("Board").count() > 2);
-    assert_eq!(resolve("Board", Some(some)), Resolved::One("Pano"));
-    assert_eq!(resolve("Friends", Some(some)), Resolved::One("Friends"));
+    assert_eq!(resolve("Board", "tr", Some(some)), Resolved::One("Pano"));
+    assert_eq!(resolve("Friends", "tr", Some(some)), Resolved::One("Friends"));
 }
 
 #[test]
 fn ambiguous_literals_resolve_by_their_translations() {
-    assert_eq!(resolve("No such literal anywhere", None), Resolved::Unknown);
-    assert_eq!(resolve("Friends", None), Resolved::One("Friends"));
+    assert_eq!(resolve("No such literal anywhere", "tr", None), Resolved::Unknown);
+    assert_eq!(resolve("Friends", "tr", None), Resolved::One("Friends"));
     let Some(turkish) = every_catalog("tr") else {
         return;
     };
     // "Friends" is four keys of three catalogs that Turkish translates alike.
     assert_eq!(keys_of("Friends").count(), 4);
     assert_eq!(
-        resolve("Friends", Some(turkish)),
+        resolve("Friends", "tr", Some(turkish)),
         Resolved::One("Arkadaşlar")
     );
     // "Preview" is several keys; Turkish has "Önizleme" for most and "Ön İzleme" for some.
     assert!(keys_of("Preview").count() >= 15);
     assert_eq!(
-        resolve("Preview", Some(turkish)),
+        resolve("Preview", "tr", Some(turkish)),
         Resolved::Ambiguous("Önizleme")
     );
 }
@@ -494,7 +495,7 @@ fn judge_lookups() {
         Some((locale, message)) => format::plain(&message.nodes, &[], locale_data::formatters(locale)),
         None => String::new(),
     };
-    let translated = |text: &str| match resolve(text, catalog) {
+    let translated = |text: &str| match resolve(text, locale, catalog) {
         _ if locale == DEFAULT_LOCALE => text.to_owned(),
         Resolved::Unknown => text.to_owned(),
         Resolved::One(found) | Resolved::Ambiguous(found) => found.to_owned(),
@@ -762,7 +763,7 @@ fn baked_en_us_entries_match_runtime_parse() {
     assert!(matches!(baked.entries, Cow::Borrowed(_)));
     assert!(matches!(baked.sources, Cow::Borrowed(_)));
     let runtime =
-        Catalog::from_static(DEFAULT_LOCALE, vec![EN_US_JSON]).expect("runtime en-US parses");
+        Catalog::from_static(DEFAULT_LOCALE, en_us_json().to_vec()).expect("runtime en-US parses");
     assert!(runtime.overflow.is_empty());
     assert!(!baked.entries.is_empty());
     assert_eq!(baked.entries.as_ref(), runtime.entries.as_ref());
@@ -790,4 +791,106 @@ fn template_skeletons_name_their_message() {
     assert!(en_us_text(key).is_none(), "{key} takes a value");
     assert!(template_key(&format!("Settings{hole}")).is_none());
     assert!(template_key("Settings").is_none());
+}
+
+fn own_value(message: &str) -> serde_json::Value {
+    serde_json::from_str(&own::json(message).expect("a message")).expect("JSON")
+}
+
+#[test]
+fn own_messages_have_the_form_of_the_official_ones() {
+    let value = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
+    assert_eq!(own_value(r#"Save "it""#), value(r#"["Save \"it\""]"#));
+    assert_eq!(own_value("{a} of {b, number}"), value(r#"[[1,"a"]," of ",[2,"b"]]"#));
+    assert_eq!(own_value("A <b>bold {a}</b> #1"), value(r##"["A ",[8,"$b",["bold ",[1,"a"]]]," #1"]"##));
+    assert_eq!(
+        own_value("{n, plural, one {# file} other {# files}} left"),
+        value(r#"[[6,"n",{"one":[[7]," file"],"other":[[7]," files"]},0,"cardinal"]," left"]"#)
+    );
+    assert_eq!(own_value("{k, select, a {x} other {}}"), value(r#"[[5,"k",{"a":["x"],"other":[]}]]"#));
+    assert_eq!(own_value(r"\{a\} \<b> 1 < 2\nnext"), value(r#"["{a} <b> 1 < 2\nnext"]"#));
+    for wrong in ["{a", "a}", "<b>a", "a</b>", "<b>a</i>", "{a, plural, one {x}}", "{a, date}", r"\a", "{}"] {
+        assert!(own::json(wrong).is_err(), "{wrong:?} is taken");
+    }
+    assert_eq!(own::literal("two \u{2026}").unwrap().as_deref(), Some("two \u{2026}"));
+    assert_eq!(own::literal("a <b>b</b>").unwrap(), None);
+    assert_eq!(own::read("# x\n\na.b = c = d\n").unwrap(), [("a.b", "c = d")]);
+    assert!(own::read("ab = c").is_err());
+    assert!(own::read("a.b c").is_err());
+}
+
+/// The own messages of a language: every one in Turkish, none that English lacks, each with the values and tags of the
+/// English one.
+#[test]
+fn own_messages_say_the_same_in_every_language() {
+    fn names(nodes: &[Node], out: &mut std::collections::BTreeSet<String>) {
+        for node in nodes {
+            match node {
+                Node::Text(_) | Node::Pound => {}
+                Node::Argument(name) | Node::Number(name, _) | Node::Date(name, _) | Node::Time(name, _) => {
+                    out.insert(name.to_string());
+                }
+                Node::Select(name, options) | Node::Plural { name, options, .. } => {
+                    out.insert(name.to_string());
+                    options.iter().for_each(|(_, nodes)| names(nodes, out));
+                }
+                Node::Tag { name, children, .. } => {
+                    out.insert(format!("<{name}>"));
+                    names(children, out);
+                }
+            }
+        }
+    }
+    let of = |message: &Message| {
+        let mut out = std::collections::BTreeSet::new();
+        names(&message.nodes, &mut out);
+        out
+    };
+    let english: serde_json::Map<String, serde_json::Value> = serde_json::from_str(OWN_EN_US_JSON).unwrap();
+    assert!(!english.is_empty() && OWN.iter().any(|own| own.locale == "tr"));
+    let mut wrong = Vec::new();
+    for Own { locale, .. } in OWN {
+        assert!(known(locale).is_some(), "{locale} is no language of the client");
+        let catalog = own(locale).unwrap();
+        for key in english.keys() {
+            match catalog.get(key) {
+                Some(message) if of(message) != of(en_us().get(key).unwrap()) => {
+                    wrong.push(format!("{locale} {key}: other values or tags"));
+                }
+                None if *locale == "tr" => wrong.push(format!("{locale} {key}: missing")),
+                _ => {}
+            }
+        }
+        catalog.each_message(|key, _| {
+            if !english.contains_key(key) {
+                wrong.push(format!("{locale} {key}: not in English"));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn own_messages_stand_beside_the_official_ones() {
+    let official: serde_json::Map<String, serde_json::Value> = serde_json::from_str(EN_US_JSON).unwrap();
+    assert!(!official.keys().any(|key| key.contains('.')), "an official key has a dot");
+    let mut seen = HashMap::new();
+    for (text, key) in OWN_TEXTS {
+        if let Some(other) = seen.insert(*text, *key) {
+            panic!("{other} and {key} both read {text:?}, one is enough");
+        }
+    }
+    // Without the official catalog of the language, by its text and by its key.
+    assert_eq!(resolve("Update channel", "tr", None), Resolved::One("Güncelleme kanalı"));
+    assert_eq!(resolve("Update channel", "de", None), Resolved::One("Update channel"));
+    let (locale, _, message) = entry_in("tr", None, "splash.starting").unwrap();
+    assert_eq!((locale, message.text.as_deref()), ("tr", Some("Başlatılıyor…")));
+    let (locale, _, message) = entry_in("de", None, "splash.starting").unwrap();
+    assert_eq!((locale, message.text.as_deref()), (DEFAULT_LOCALE, Some("Starting…")));
+    // A text an official message reads as well is found by its key alone.
+    assert_eq!(en_us_text("gravecord.open"), Some("Open"));
+    assert!(keys_of("Open").all(|key| !key.contains('.')));
+    assert_eq!(keys_of("Update channel").collect::<Vec<_>>(), ["gravecord.channel"]);
+    // Nothing of it is on the heap before it is read.
+    assert!(matches!(own("tr").unwrap().entries, Cow::Borrowed(_)));
 }

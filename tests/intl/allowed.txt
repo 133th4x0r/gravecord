@@ -125,3 +125,10 @@ ui/settings/server_boost_page.rs	2 Boosts
 ui/settings/server_boost_page.rs	7 Boosts
 ui/settings/server_boost_page.rs	14 Boosts
 ui/message_text.rs	Level {tier}
+Gravecord
+updater.rs	bytes {start}-{end}/{total}
+updater.rs	while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2"
+ui/plugin_hooks/discord_dev_banner.rs	Stable
+ui/settings/actions.rs	Analytics
+ui/settings/actions.rs	Zendesk
+ui/settings/search.rs	Updates

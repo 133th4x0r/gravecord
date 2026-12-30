@@ -82,6 +82,15 @@ hidden tracing::warn!
 hidden tracing::error!
 hidden tracing::debug!
 hidden tracing::trace!
+hidden const ID
+hidden info!
+hidden warn!
+hidden error!
+hidden debug!
+hidden trace!
+hidden unreachable!
+hidden std::env::var
+hidden std::env::var_os
 hidden json!
 hidden serde_json::json!
 hidden panic!
@@ -105,6 +114,16 @@ hidden .eq_ignore_ascii_case
 hidden .split
 hidden .split_once
 hidden let headers
+
+# The cause of a failure, for the log and the report file. What the interface says about it is written where it is drawn.
+hidden bail!
+hidden anyhow::bail!
+hidden anyhow!
+hidden anyhow::anyhow!
+hidden .context
+hidden .with_context
+hidden io::Error::new
+hidden std::io::Error::new
 
 # Settings pages are named by their English title.
 hidden .open_settings_section
@@ -401,3 +420,21 @@ own ui/spotify_card.rs fn length
 own updater/notes.rs fn notes_for_display
 
 # Work of its own, in other hands.
+
+# The updater: why nothing is installed, for the log, and what Settings > Gravecord translates.
+hidden updater/launch.rs fn reason
+hidden updater/launch.rs StagedPlan::Discard
+hidden updater/launch.rs StagedPlan::Keep
+hidden updater/launch.rs discard
+hidden updater/notes.rs const SKIPPED_STABLE_HEADINGS
+drawn updater.rs fn failure_in_words
+hidden updater.rs .error
+hidden bug_report.rs *
+hidden mem_report.rs *
+hidden date_words#1
+drawn ui/settings/actions.rs fn title
+drawn ui/settings/actions.rs fn parent_label
+drawn ui/settings/mods.rs fn import_file
+drawn ui/settings/mods.rs fn label
+drawn ui/settings/search.rs const PLUGINS_TITLES
+drawn ui/settings.rs entry

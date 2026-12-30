@@ -563,7 +563,7 @@ impl Root {
                             .bg(color("--border-subtle")),
                     )
                     .child(
-                        row("clips-menu-folder", "Show in Folder", "clips_folder")
+                        row("clips-menu-folder", dc_intl::tr("Show in Folder"), "clips_folder")
                             .on_click(cx.listener(|this, _, _, cx| this.clips_show_in_folder(cx))),
                     ),
             );

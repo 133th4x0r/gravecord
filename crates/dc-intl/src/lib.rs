@@ -16,6 +16,8 @@
 //!   so existing English literals adopt without naming their key.
 //! - [`string`]: `intl.string`, the message reserialized (rich-text tags as markdown).
 //! - [`parts::parts`]: a text drawn in parts (words, links, bold words), as the whole message they make.
+//! Texts the official catalogs do not have are gravecord's own messages (`data/own/<locale>.txt`, [`own`]), read by the
+//! same lookups after the official ones: their keys have a dot (`t("update.checking")`).
 //! - [`humanize`]: moment's `duration.humanize()` in the locale's moment words ("2 minutes", "a day ago").
 
 mod ast;
@@ -25,6 +27,8 @@ mod format;
 mod hash;
 mod locale_data;
 mod memo;
+#[cfg(test)]
+mod own;
 pub mod parts;
 mod relative;
 mod reverse;
@@ -389,16 +393,48 @@ const EN_US_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/en-US.json"));
 /// Pre-sorted compact entry index emitted by `build.rs` into `.rdata` so `en_us()` loads with zero heap allocation.
 static EN_US_ENTRIES: &[Entry] = include!(concat!(env!("OUT_DIR"), "/en-US-entries.rs"));
 
-/// The en-US catalog's JSON.
-pub fn en_us_json() -> &'static str {
-    EN_US_JSON
+/// The en-US texts of gravecord's own messages, in the same form.
+const OWN_EN_US_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/own-en-US.json"));
+/// The own en-US messages that are plain text, as (text, key) sorted by the text's bytes.
+static OWN_TEXTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/own-texts.rs"));
+
+/// The own messages of another locale, in read-only data like the en-US ones.
+struct Own {
+    locale: &'static str,
+    json: &'static [&'static str],
+    entries: &'static [Entry],
+}
+
+static OWN: &[Own] = include!(concat!(env!("OUT_DIR"), "/own.rs"));
+
+/// The own messages of a locale other than en-US, whose own messages are in its catalog.
+fn own(locale: &str) -> Option<&'static Catalog> {
+    static CATALOGS: OnceLock<Vec<Catalog>> = OnceLock::new();
+    let index = OWN.iter().position(|own| own.locale == locale)?;
+    let catalogs = CATALOGS.get_or_init(|| {
+        OWN.iter()
+            .map(|own| Catalog {
+                formatters: locale_data::formatters(own.locale),
+                sources: Cow::Borrowed(own.json),
+                overflow: Box::default(),
+                entries: Cow::Borrowed(own.entries),
+                parsed: ParsedCache::default(),
+            })
+            .collect()
+    });
+    catalogs.get(index)
+}
+
+/// The en-US catalogs' JSON: the official one and the own one.
+pub fn en_us_json() -> [&'static str; 2] {
+    [EN_US_JSON, OWN_EN_US_JSON]
 }
 
 fn en_us() -> &'static Catalog {
     static EN_US: OnceLock<Catalog> = OnceLock::new();
     EN_US.get_or_init(|| Catalog {
         formatters: locale_data::formatters(DEFAULT_LOCALE),
-        sources: Cow::Borrowed(&[EN_US_JSON]),
+        sources: Cow::Borrowed(&[EN_US_JSON, OWN_EN_US_JSON]),
         overflow: Box::default(),
         entries: Cow::Borrowed(EN_US_ENTRIES),
         parsed: ParsedCache::default(),
@@ -558,13 +594,24 @@ fn message_in(
     entry_in(locale, catalog, key).map(|(locale, _, message)| (locale, message))
 }
 
+/// The locale's own message of a key, the official one before gravecord's, with the catalog's copy of the key.
+fn translated(
+    locale: &str,
+    catalog: Option<&'static Catalog>,
+    key: &str,
+) -> Option<(&'static str, &'static Message)> {
+    catalog
+        .and_then(|catalog| catalog.get_with_key(key))
+        .or_else(|| own(locale)?.get_with_key(key))
+}
+
 /// [`message_in`] with the catalog's own copy of the key.
 fn entry_in(
     locale: &'static str,
     catalog: Option<&'static Catalog>,
     key: &str,
 ) -> Option<(&'static str, &'static str, &'static Message)> {
-    if let Some((key, found)) = catalog.and_then(|catalog| catalog.get_with_key(key)) {
+    if let Some((key, found)) = translated(locale, catalog, key) {
         return Some((locale, key, found));
     }
     let found = en_us().get_with_key(key);
@@ -875,21 +922,27 @@ pub fn each_piece(each: &mut dyn FnMut(&'static str, &str)) {
     });
 }
 
+/// The literal en-US messages that read `text`: the official ones, or gravecord's own when there is none.
+fn literals_of(text: &str) -> &'static [(&'static str, &'static str)] {
+    [reverse::REVERSE, OWN_TEXTS]
+        .into_iter()
+        .map(|table| {
+            let rest = &table[table.partition_point(|(known, _)| *known < text)..];
+            let same = rest.iter().take_while(|(known, _)| *known == text).count();
+            &rest[..same]
+        })
+        .find(|same| !same.is_empty())
+        .unwrap_or_default()
+}
+
 /// The keys of the literal en-US messages whose text is `text`, in catalog order.
 pub fn keys_of(text: &str) -> impl Iterator<Item = &'static str> {
-    let table = reverse::REVERSE;
-    let start = table.partition_point(|(known, _)| *known < text);
-    table[start..]
-        .iter()
-        .take_while(move |(known, _)| *known == text)
-        .map(|(_, key)| *key)
+    literals_of(text).iter().map(|(_, key)| *key)
 }
 
 /// The table's own copy of a literal en-US message's text.
 fn known_text(text: &str) -> Option<&'static str> {
-    let table = reverse::REVERSE;
-    let start = table.partition_point(|(known, _)| *known < text);
-    table.get(start).map(|(known, _)| *known).filter(|known| *known == text)
+    literals_of(text).first().map(|(known, _)| *known)
 }
 
 /// What [`tr`] does with a literal in a locale.
@@ -904,14 +957,14 @@ pub enum Resolved<'a> {
     Ambiguous(&'a str),
 }
 
-fn resolve<'a>(text: &'a str, catalog: Option<&'static Catalog>) -> Resolved<'a> {
+fn resolve<'a>(text: &'a str, locale: &str, catalog: Option<&'static Catalog>) -> Resolved<'a> {
     let mut keys = keys_of(text).peekable();
     if keys.peek().is_none() {
         return Resolved::Unknown;
     }
     // A key the locale has not translated says nothing about the text, so it does not count for English.
     let translations: Vec<&'a str> = keys
-        .filter_map(|key| catalog?.get(key)?.text.as_deref())
+        .filter_map(|key| translated(locale, catalog, key)?.1.text.as_deref())
         .collect();
     if translations.is_empty() {
         return Resolved::One(text);
@@ -953,7 +1006,7 @@ pub fn tr(text: &str) -> &str {
             debug_once(|| format!("tr: no en-US message reads {text:?}"));
             return None;
         };
-        let found = match resolve(known, catalog) {
+        let found = match resolve(known, locale, catalog) {
             Resolved::Unknown => return None,
             Resolved::One(found) => found,
             Resolved::Ambiguous(found) => {

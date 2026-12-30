@@ -109,16 +109,16 @@ impl Status {
     /// `getStatusText`.
     pub fn text(&self) -> String {
         match *self {
-            Self::Installing { current: 0, .. } => "Installing updates\u{2026}".to_owned(),
+            Self::Installing { current: 0, .. } => dc_intl::t("splash.installing").to_owned(),
             Self::Installing { current, total } => {
-                format!("Installing update {current} of {total}\u{2026}")
+                dc_intl::msg!("splash.installing-one", current = current, total = total)
             }
-            Self::Downloading { current: 0, .. } => "Downloading updates\u{2026}".to_owned(),
+            Self::Downloading { current: 0, .. } => dc_intl::t("splash.downloading").to_owned(),
             Self::Downloading { current, total, .. } => {
-                format!("Downloading update {current} of {total}\u{2026}")
+                dc_intl::msg!("splash.downloading-one", current = current, total = total)
             }
-            Self::Launching => "Starting\u{2026}".to_owned(),
-            Self::Checking => "Checking for updates\u{2026}".to_owned(),
+            Self::Launching => dc_intl::t("splash.starting").to_owned(),
+            Self::Checking => dc_intl::t("splash.checking").to_owned(),
         }
     }
 
@@ -278,27 +278,23 @@ impl UpdateSplash {
 
     fn detail_line(&self) -> Option<String> {
         if self.stalled {
-            return Some("Connection slow \u{2014} waiting\u{2026}".to_owned());
+            return Some(dc_intl::t("splash.slow").to_owned());
         }
         if let Some((done, total)) = self.bytes {
             let pct = done.saturating_mul(100) / total.max(1);
-            let base = format!(
-                "{pct}% \u{2022} {:.1} / {:.1} MB",
-                done as f64 / 1_000_000.,
-                total as f64 / 1_000_000.,
-            );
-            return Some(match self.speed_bps {
+            let done = format!("{:.1}", done as f64 / 1_000_000.);
+            let total = format!("{:.1}", total as f64 / 1_000_000.);
+            let (key, speed) = match self.speed_bps {
                 Some(bps) if bps >= 1_000_000. => {
-                    format!("{base} \u{2022} {:.1} MB/s", bps / 1_000_000.)
+                    ("splash.progress-mb", format!("{:.1}", bps / 1_000_000.))
                 }
-                Some(bps) if bps >= 1_000. => {
-                    format!("{base} \u{2022} {:.0} KB/s", bps / 1_000.)
-                }
-                _ => base,
-            });
+                Some(bps) if bps >= 1_000. => ("splash.progress-kb", format!("{:.0}", bps / 1_000.)),
+                _ => ("splash.progress", String::new()),
+            };
+            return Some(dc_intl::msg!(key, percent = pct, done = done, total = total, speed = speed));
         }
         if matches!(self.status, Status::Installing { .. }) {
-            return Some("Preparing installer\u{2026}".to_owned());
+            return Some(dc_intl::t("splash.preparing").to_owned());
         }
         None
     }
@@ -401,7 +397,7 @@ impl Render for UpdateSplash {
                         progress.skip();
                     }
                 })
-                .child("Open anyway")
+                .child(dc_intl::t("splash.open-anyway"))
         });
         div()
             .parity("update-splash")
@@ -468,7 +464,7 @@ fn open(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 // `<title>Discord Updater</title>`, with the app's name.
-                title: Some("gravecord Updater".into()),
+                title: Some(dc_intl::t("splash.title").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
