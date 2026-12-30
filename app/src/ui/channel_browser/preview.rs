@@ -231,7 +231,7 @@ impl Root {
             .child(
                 self.with_tip(
                     "notifications",
-                    Tip::text("Notification Settings", Side::Bottom),
+                    Tip::text(dc_intl::tr("Notification Settings"), Side::Bottom),
                     tool(bell),
                     cx,
                 )
@@ -246,7 +246,7 @@ impl Root {
             .child(
                 self.with_tip(
                     "browser-preview-close",
-                    Tip::text("Close", Side::Bottom),
+                    Tip::text(dc_intl::tr("Close"), Side::Bottom),
                     tool("ob_x"),
                     cx,
                 )

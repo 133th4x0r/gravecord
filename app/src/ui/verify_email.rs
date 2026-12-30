@@ -126,7 +126,7 @@ impl Root {
                         .account
                         .email
                         .clone()
-                        .unwrap_or_else(|| "your email".to_owned());
+                        .unwrap_or_else(|| dc_intl::tr("your email").to_owned());
                     self.verify_email_modal = Some(VerifyEmailModal {
                         email: email.clone(),
                         password: String::new(),
@@ -594,7 +594,7 @@ impl Root {
                                                 .font_weight(FontWeight(700.))
                                                 .text_color(color("--text-muted"))
                                                 .child(SharedString::from(
-                                                    dc_intl::t("dI4d4S").to_uppercase(),
+                                                    dc_intl::uppercase(dc_intl::t("dI4d4S")),
                                                 )),
                                         )
                                         .child(
@@ -643,7 +643,7 @@ impl Root {
                                                 .font_weight(FontWeight(700.))
                                                 .text_color(color("--text-muted"))
                                                 .child(SharedString::from(
-                                                    dc_intl::t("CIGa+7").to_uppercase(),
+                                                    dc_intl::uppercase(dc_intl::t("CIGa+7")),
                                                 )),
                                         )
                                         .child(

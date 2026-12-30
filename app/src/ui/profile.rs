@@ -479,11 +479,13 @@ impl Root {
         let strong: Hsla = palette.text;
         let default: Hsla = palette.token("--text-default").into();
         let subtle: Hsla = palette.subtle;
-        let banner = if palette.themed {
-            palette.top
-        } else {
-            self.banner_color(&user)
-        };
+        // Not in the pinned client: a banner colour of EditUsers goes before the theme's (`plugin_hooks/edit_users.rs`).
+        let banner =
+            if palette.themed && crate::plugins::edit_users::banner_color(user.id).is_none() {
+                palette.top
+            } else {
+                self.banner_color(&user)
+            };
         let banner_img = self.profile_banner_image(user.id);
         let live_banner = self.live_banner(user.id, 300., 105., cx);
         let for_guild = self.guild.is_some_and(|guild| {
@@ -507,6 +509,8 @@ impl Root {
             })
             .filter(|pronouns| !pronouns.is_empty())
             .map(str::to_owned);
+        // Not in the pinned client: EditUsers' pronouns (`plugin_hooks/edit_users.rs`).
+        let pronouns = crate::plugins::edit_users::pronouns(user.id).or(pronouns);
         let bio = body_json
             .and_then(|body| {
                 for_guild

@@ -126,7 +126,7 @@ pub(crate) fn parse_orb_challenges(inner: &Value) -> Vec<OrbChallenge> {
             let title = a["title"]
                 .as_str()
                 .or_else(|| a["name"].as_str())
-                .unwrap_or("Challenge")
+                .unwrap_or(dc_intl::tr("Challenge"))
                 .to_owned();
             let orb_amount = a["reward_amount"]
                 .as_u64()
@@ -744,7 +744,7 @@ impl Root {
                                                     .text_size(px(11.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("FkfrRH").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("FkfrRH"))),
                                             ),
                                     )
                                     .child(
@@ -1104,7 +1104,7 @@ impl Root {
                                                             .font_weight(FontWeight(700.))
                                                             .text_color(color("--text-muted"))
                                                             .child(
-                                                                dc_intl::t("XKj5L9").to_uppercase(),
+                                                                dc_intl::uppercase(dc_intl::t("XKj5L9")),
                                                             ),
                                                     )
                                                     .child(
@@ -1208,7 +1208,7 @@ impl Root {
                                                     .text_size(px(12.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(dc_intl::t("H6Ny8N").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("H6Ny8N"))),
                                             )
                                             .child(
                                                 div()

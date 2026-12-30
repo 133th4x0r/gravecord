@@ -88,6 +88,10 @@ thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
 }
 
+pub(super) fn is_open() -> bool {
+    OPEN.with_borrow(Option::is_some)
+}
+
 /// `getGuildAcronym`: the first letter of every word, punctuation kept.
 pub(super) fn acronym(name: &str) -> String {
     name.replace("'s ", " ")
@@ -114,11 +118,11 @@ fn sort_key(user: &User, by: Sorting) -> Option<String> {
 /// `["None", "Low", "Medium", "High", "Highest"][verificationLevel] || "?"`.
 pub(super) fn verification(level: Option<u64>) -> &'static str {
     match level {
-        Some(0) => "None",
-        Some(1) => "Low",
-        Some(2) => "Medium",
-        Some(3) => "High",
-        Some(4) => "Highest",
+        Some(0) => dc_intl::tr("None"),
+        Some(1) => dc_intl::tr("Low"),
+        Some(2) => dc_intl::t("qwH4Ct"),
+        Some(3) => dc_intl::tr("High"),
+        Some(4) => dc_intl::t("cJY8w9"),
         _ => "?",
     }
 }
@@ -144,7 +148,7 @@ impl Root {
             .map_or(items.len(), |at| at + 1);
         items.insert(
             at,
-            Entry::Row(Row::new(Act::PluginServerInfo, "Server Info")),
+            Entry::Row(Row::new(Act::PluginServerInfo, dc_intl::tr("Server Info"))),
         );
         items
     }
@@ -162,7 +166,7 @@ impl Root {
         cx.notify();
     }
 
-    fn server_info_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn server_info_close(&mut self, cx: &mut Context<Self>) {
         OPEN.with(|open| open.borrow_mut().take());
         cx.notify();
     }
@@ -391,9 +395,10 @@ impl Root {
             .children(TABS.iter().map(|(tab, label)| {
                 let tab = *tab;
                 let selected = tab == open.tab;
+                let label = dc_intl::tr(label);
                 let text = match count_of(tab) {
                     Some(count) if tab != Tab::ServerInfo => format!("{label} ({count})"),
-                    _ => (*label).to_owned(),
+                    _ => label.to_owned(),
                 };
                 div()
                     .id(SharedString::from(format!("server-info-tab-{}", tab as u8)))
@@ -557,7 +562,7 @@ impl Root {
                     )
                     .into_any_element()
             }
-            None => "Loading...".into_any_element(),
+            None => dc_intl::tr("Loading...").into_any_element(),
         };
         let channels = guild
             .channels
@@ -565,14 +570,14 @@ impl Root {
             .filter(|channel| channel.kind != dc_state::ChannelKind::Category)
             .count();
         let fields: Vec<(&str, AnyElement)> = vec![
-            ("Server Owner", owner),
+            (dc_intl::tr("Server Owner"), owner),
             (
-                "Created At",
+                dc_intl::tr("Created At"),
                 stamp(snowflake_seconds(guild.id)).into_any_element(),
             ),
-            ("Joined At", joined.into_any_element()),
+            (dc_intl::tr("Joined At"), joined.into_any_element()),
             (
-                "Vanity Link",
+                dc_intl::tr("Vanity Link"),
                 guild
                     .vanity_url_code
                     .as_ref()
@@ -580,7 +585,7 @@ impl Root {
                     .into_any_element(),
             ),
             (
-                "Preferred Locale",
+                dc_intl::tr("Preferred Locale"),
                 guild
                     .preferred_locale
                     .clone()
@@ -588,20 +593,21 @@ impl Root {
                     .into_any_element(),
             ),
             (
-                "Verification Level",
+                dc_intl::tr("Verification Level"),
                 verification(guild.verification_level).into_any_element(),
             ),
             (
-                "Server Boosts",
+                dc_intl::t("hjvcLO"),
                 format!(
-                    "{} (Level {})",
-                    guild.premium_subscription_count, guild.premium_tier
+                    "{} ({})",
+                    guild.premium_subscription_count,
+                    crate::ui::message_text::level_name(guild.premium_tier)
                 )
                 .into_any_element(),
             ),
-            ("Channels", channels.to_string().into_any_element()),
+            (dc_intl::tr("Channels"), channels.to_string().into_any_element()),
             (
-                "Roles",
+                dc_intl::tr("Roles"),
                 guild
                     .roles
                     .len()
@@ -687,7 +693,7 @@ impl Root {
                             .text_color(color("--text-default"))
                             .map(|this| match picture {
                                 Some(picture) => this.child(img(picture).size_full().rounded_full()),
-                                None => this.child(acronym(&known.name).to_uppercase()),
+                                None => this.child(dc_intl::uppercase(&acronym(&known.name))),
                             }),
                     )
                 }))

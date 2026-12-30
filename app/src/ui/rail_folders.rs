@@ -307,6 +307,8 @@ pub(super) struct State {
     pub drag: Option<(Id, bool)>,
     pub over: Option<Over>,
     pub menu: Option<super::rail_folder_menu::FolderMenu>,
+    /// The submenu drawn beside the menu.
+    pub submenu: super::keyboard::Beside,
     pub settings: Option<super::rail_folder_menu::FolderSettings>,
     loaded: bool,
 }

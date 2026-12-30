@@ -7,6 +7,7 @@
 //! A choice is written to the account's proto settings (`status`, message 11): the whole message goes in the PATCH
 //! (`dc_proto::settings::set_status`), as `updateStatus` in module 827827 does.
 
+use dc_state::local_time::ToLocal as _;
 use super::modal::{self, Tone};
 use super::motion::{PopKind, PopSide, Popout as _};
 use super::{Root, avatar_source, color, icon, status_dot_large};
@@ -280,8 +281,8 @@ fn custom_status_to_save(
 
 /// The clock reading of a moment `after` milliseconds from now, as the clear-after labels write it.
 fn clear_time(after: u64) -> (String, bool) {
-    let then = chrono::Local::now() + chrono::Duration::milliseconds(after as i64);
-    let same_day = then.date_naive() == chrono::Local::now().date_naive();
+    let then = dc_state::local_time::local_now() + chrono::Duration::milliseconds(after as i64);
+    let same_day = then.date_naive() == dc_state::local_time::local_now().date_naive();
     (super::settings::prefs::clock(&then), same_day)
 }
 
@@ -577,8 +578,8 @@ impl Root {
                 let same_day = custom.expires_at_ms != 0
                     && chrono::DateTime::from_timestamp_millis(custom.expires_at_ms as i64)
                         .is_some_and(|then| {
-                            then.with_timezone(&chrono::Local).date_naive()
-                                == chrono::Local::now().date_naive()
+                            then.to_local().date_naive()
+                                == dc_state::local_time::local_now().date_naive()
                         });
                 ClearAfter::from_expiry(custom.expires_at_ms, now, same_day)
             }
@@ -817,11 +818,13 @@ impl Root {
         let strong: Hsla = palette.text;
         let default: Hsla = palette.token("--text-default").into();
         let subtle: Hsla = palette.subtle;
-        let banner = if palette.themed {
-            palette.top
-        } else {
-            self.banner_color(&user)
-        };
+        // Not in the pinned client: a banner colour of EditUsers goes before the theme's (`plugin_hooks/edit_users.rs`).
+        let banner =
+            if palette.themed && crate::plugins::edit_users::banner_color(user.id).is_none() {
+                palette.top
+            } else {
+                self.banner_color(&user)
+            };
         let custom_status = self.resolve_custom_status(user.id);
         let status = self.live_status().to_owned();
         let icon_default: Hsla = palette.token("--interactive-text-default").into();
@@ -1479,8 +1482,8 @@ impl Root {
             .hover(|style| style.opacity(1.))
             .children(
                 [
-                    ("edit-custom-status", "msg_edit", "Edit Status"),
-                    ("clear-custom-status", "msg_trash", "Clear Status"),
+                    ("edit-custom-status", "msg_edit", dc_intl::tr("Edit Status")),
+                    ("clear-custom-status", "msg_trash", dc_intl::tr("Clear Status")),
                 ]
                 .map(|(id, glyph, label)| {
                     self.with_tip(
@@ -2165,11 +2168,11 @@ impl Root {
                 .map(|c| {
                     (
                         match c {
-                            ClearAfter::Today => "Today",
-                            ClearAfter::Hours4 => "For 4 Hours",
-                            ClearAfter::Hour1 => "For 1 Hour",
-                            ClearAfter::Minutes30 => "For 30 Minutes",
-                            ClearAfter::Never => "Don't clear",
+                            ClearAfter::Today => dc_intl::tr("Today"),
+                            ClearAfter::Hours4 => dc_intl::tr("For 4 Hours"),
+                            ClearAfter::Hour1 => dc_intl::tr("For 1 Hour"),
+                            ClearAfter::Minutes30 => dc_intl::tr("For 30 Minutes"),
+                            ClearAfter::Never => dc_intl::tr("Don't clear"),
                         },
                         c.millis(),
                     )
@@ -2332,7 +2335,7 @@ impl Root {
                 0,
                 modal::button(
                     "custom-status-keep",
-                    "Keep",
+                    dc_intl::tr("Keep"),
                     Tone::Secondary,
                     |this, _, cx| {
                         this.keep_status_preset(cx);

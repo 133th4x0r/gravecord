@@ -949,19 +949,39 @@ impl Root {
         self.equipped_decoration_in(&message.author, self.message_decoration_guild(message))
     }
 
+    /// EditUsers shows the account's avatar in place of the one `user` has in `guild`.
+    pub(super) fn server_avatar_hidden(&self, user: &User, guild: Id) -> bool {
+        crate::plugins::edit_users::keeps_server_avatar(user.id) == Some(false)
+            && self.has_server_avatar(user, guild)
+    }
+
+    /// EditUsers shows the avatar `user` has in `guild` before any chosen one.
+    pub(super) fn server_avatar_kept(&self, user: &User, guild: Id) -> bool {
+        crate::plugins::edit_users::keeps_server_avatar(user.id) == Some(true)
+            && self.has_server_avatar(user, guild)
+    }
+
+    fn has_server_avatar(&self, user: &User, guild: Id) -> bool {
+        let member = self.stores.members.get(guild, user.id);
+        member.is_some_and(|member| member.avatar.is_some())
+    }
+
     pub(super) fn guild_avatar_source_in(
         &self,
         user: &User,
         guild: Option<Id>,
     ) -> (String, String) {
-        // Not in the pinned client: UserPFP's `overrideServerAvatars` (`plugin_hooks/userpfp.rs`).
-        let server = guild
-            .and_then(|guild| self.stores.members.get(guild, user.id))
-            .is_some_and(|member| member.avatar.is_some());
-        if let Some(source) = super::plugin_hooks::userpfp_server_avatar(user, server) {
+        // Not in the pinned client: EditUsers, and UserPFP's `overrideServerAvatars` where it says nothing
+        // (`plugin_hooks/edit_users.rs`, `plugin_hooks/userpfp.rs`).
+        let kept = crate::plugins::edit_users::keeps_server_avatar(user.id);
+        let server = guild.is_some_and(|guild| self.has_server_avatar(user, guild));
+        if kept.is_none()
+            && let Some(source) = super::plugin_hooks::userpfp_server_avatar(user, server)
+        {
             return source;
         }
         guild
+            .filter(|_| kept != Some(false))
             .and_then(|guild| self.stores.members.get(guild, user.id)?.avatar_url(guild))
             .map(|url| (url.clone(), url))
             .unwrap_or_else(|| super::avatar_source(user))
@@ -975,10 +995,13 @@ impl Root {
         guild: Option<Id>,
         side: u32,
     ) -> (String, String) {
-        let member =
-            guild.and_then(|guild| Some((guild, self.stores.members.get(guild, user.id)?)));
+        // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`).
+        let kept = crate::plugins::edit_users::keeps_server_avatar(user.id);
+        let member = guild
+            .filter(|_| kept != Some(false))
+            .and_then(|guild| Some((guild, self.stores.members.get(guild, user.id)?)));
         let server_avatar = member.is_some_and(|(_, member)| member.avatar.is_some());
-        if server_avatar && side <= super::MEMBER_ROW_SIDE {
+        if kept.is_none() && server_avatar && side <= super::MEMBER_ROW_SIDE {
             // Not in the pinned client: UserPFP's `overrideServerAvatars` (`plugin_hooks/userpfp.rs`).
             if let Some(source) = super::plugin_hooks::userpfp_server_avatar(user, true) {
                 return source;
@@ -995,8 +1018,15 @@ impl Root {
         guild: Option<Id>,
         side: u32,
     ) -> Option<(String, String)> {
-        // Not in the pinned client: UserPFP's moving avatar, or none over a custom one (`plugin_hooks/userpfp.rs`).
-        match super::plugin_hooks::userpfp_live_avatar(user) {
+        // Not in the pinned client: the moving avatar of EditUsers or UserPFP, or none over a custom one
+        // (`plugin_hooks/edit_users.rs`).
+        let guild = guild.filter(|guild| !self.server_avatar_hidden(user, *guild));
+        let custom = if guild.is_some_and(|guild| self.server_avatar_kept(user, guild)) {
+            None
+        } else {
+            super::plugin_hooks::edit_users::custom_live_avatar(user)
+        };
+        match custom {
             Some(Some(source)) => Some(source),
             Some(None) => None,
             None => {

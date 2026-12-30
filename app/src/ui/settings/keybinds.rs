@@ -1913,14 +1913,9 @@ impl Root {
                 )
                 .into_any_element()
         }
-        let mut all = sections();
-        let mut order: Vec<Section> = Vec::new();
-        order.extend(pick_remove(&mut all, dc_intl::tr("Messages")));
-        order.extend(pick_remove(&mut all, dc_intl::tr("Navigation")));
-        order.push(dnd());
-        order.extend(pick_remove(&mut all, dc_intl::tr("Chat")));
-        order.extend(pick_remove(&mut all, dc_intl::tr("Voice and Video")));
-        order.extend(pick_remove(&mut all, dc_intl::tr("Miscellaneous")));
+        // By place, not by title: two titles of one English text can differ in another language.
+        let [messages, navigation, voice, chat, miscellaneous] = sections();
+        let order = [messages, navigation, dnd(), chat, voice, miscellaneous];
         // `baseSettingWrapper_4Z2WJy`: 8px above and below the groups (`system-darker-cozy`: 929..4580 around
         // 937..4572).
         let mut page = div()
@@ -1937,7 +1932,7 @@ impl Root {
                 .items
                 .into_iter()
                 // `.filter(e => e.description !== HnNtEI)`: the easter egg is not listed.
-                .filter(|item| item.description != "Raging Demon")
+                .filter(|item| item.description != dc_intl::tr("Raging Demon"))
                 .map(|item| (item.description, item.binds))
                 .collect();
             page = page.child(
@@ -1976,11 +1971,6 @@ impl Root {
 fn with_alpha(mut value: gpui::Rgba, alpha: f32) -> gpui::Rgba {
     value.a = alpha;
     value
-}
-
-fn pick_remove(all: &mut Vec<Section>, title: &str) -> Option<Section> {
-    let at = all.iter().position(|section| section.title == title)?;
-    Some(all.remove(at))
 }
 
 #[cfg(test)]

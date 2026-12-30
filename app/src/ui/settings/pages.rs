@@ -216,12 +216,13 @@ const DATAPRIVACY: &[Node] = &[
                     key: "profile_privacy_to_activity_privacy_navigator",
                     label: "Activity Privacy",
                     badge: false,
+                    // The servers are read where the row is drawn (`privacy.rs`).
                     description: &[(
-                        "Control how your game and app activity is shared—what's visible and who sees it. You're sharing activity with gravecord fixture and 1 other server.",
+                        "Control how your game and app activity is shared—what's visible and who sees it.",
                         false,
                     )],
                     icon: Some("settings_lead_profile_privacy_to_activity_privacy_navigator"),
-                    value: "gf",
+                    value: "",
                     buttons: &[],
                     clickable: true,
                 }],

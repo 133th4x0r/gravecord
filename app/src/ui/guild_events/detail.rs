@@ -134,8 +134,8 @@ impl Root {
                 div()
                     .flex()
                     .gap(px(32.))
-                    .child(tab(Tab::Info, "Event Info".to_owned(), cx))
-                    .child(tab(Tab::Interested, format!("{count} Interested"), cx)),
+                    .child(tab(Tab::Info, dc_intl::tr("Event Info").to_owned(), cx))
+                    .child(tab(Tab::Interested, dc_intl::msg!("ZrTT/N", userCount = count), cx)),
             )
             .into_any_element()
     }
@@ -297,7 +297,7 @@ impl Root {
                     ))
                     .child(self.event_info_row(
                         self.event_avatar(creator.as_ref(), 20.),
-                        format!("Created by {creator_name}").into_any_element(),
+                        dc_intl::msg!("+3iypQ", username = creator_name).into_any_element(),
                         true,
                     ))
                     .children(
@@ -564,7 +564,7 @@ impl Root {
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .text_color(color("--text-muted"))
-                                        .child("No one's interested in this event yet."),
+                                        .child(dc_intl::tr("No one's interested in this event yet.")),
                                 )
                             }),
                     )

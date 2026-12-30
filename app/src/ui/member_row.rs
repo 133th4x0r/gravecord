@@ -3,13 +3,13 @@
 //! The avatar with its status and decoration, the name (role colour or display name style, cut with an ellipsis), the
 //! server tag, the app tag, the owner's crown and the boost gem, then the activity line, over the nameplate.
 
+use dc_state::local_time::ToLocal as _;
 use super::tooltip::{Body, Side, Tip};
 use super::{
     Root, color, icon, member_avatars, message_header, name_styles, plugin_hooks, presence,
     theme_interactions, theme_radii,
 };
 use crate::parity::Parity;
-use chrono::Datelike;
 use dc_state::User;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
@@ -308,13 +308,8 @@ impl Root {
                             boost_since.map(|since| {
                                 let date_label = chrono::DateTime::parse_from_rfc3339(since)
                                     .map(|dt| {
-                                        let local = dt.with_timezone(&chrono::Local);
-                                        format!(
-                                            "{} {}, {}",
-                                            local.format("%b"),
-                                            local.day(),
-                                            local.year()
-                                        )
+                                        let local = dt.to_local();
+                                        super::timestamps::date_words(local.date_naive(), "yMMMd")
                                     })
                                     .unwrap_or_else(|_| since.to_owned());
                                 self.with_tip(

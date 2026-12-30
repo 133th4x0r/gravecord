@@ -140,6 +140,8 @@ impl Root {
             });
             self.notification_runtime
                 .show(crate::notifications::Notice {
+                    account: None,
+                    account_line: None,
                     channel,
                     message: 0,
                     title: notification.title,
@@ -363,7 +365,7 @@ impl Root {
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(600.))
                                                     .text_color(color("--text-strong"))
-                                                    .child(notification.title.to_uppercase()),
+                                                    .child(dc_intl::uppercase(&notification.title)),
                                             )
                                             .child(
                                                 div()

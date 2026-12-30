@@ -601,7 +601,7 @@ impl Root {
         let search = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::t("Kd5RaI").to_owned());
+            ed.set_placeholder_key("Kd5RaI");
             ed
         });
         let sub = cx.subscribe_in(&search, window, |_, _, _: &EditorEvent, _, cx| {

@@ -60,7 +60,7 @@ pub(super) fn pieces(
             out.push(Piece::User(index));
             out.push(Piece::Text(", ".to_owned()));
         }
-        out.push(Piece::Text(format!("and {shown} others are typing...")));
+        out.push(Piece::Text(dc_intl::msg!("plugin.typing-tweaks.and-others-are-typing", shown = shown)));
         return out;
     }
     let mut next = 0;

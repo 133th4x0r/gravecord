@@ -531,7 +531,7 @@ fn channel_label(root: &Root, guild_id: Option<Id>, channel_id: Id) -> String {
         return channel
             .map(|channel| channel.name.clone())
             .or_else(|| thread().map(|thread| thread.name.clone()))
-            .unwrap_or_else(|| "Channel".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Channel").to_owned());
     }
     if let Some(dm) = root
         .stores
@@ -540,15 +540,15 @@ fn channel_label(root: &Root, guild_id: Option<Id>, channel_id: Id) -> String {
         .find(|d| d.id == channel_id)
     {
         if dm.kind == 3 {
-            return dm.name.clone().unwrap_or_else(|| "Group DM".to_owned());
+            return dm.name.clone().unwrap_or_else(|| dc_intl::tr("Group DM").to_owned());
         }
         return root
             .stores
             .dm_recipient(dm)
-            .map_or("Direct Message", |user| user.display_name())
+            .map_or(dc_intl::tr("Direct Message"), |user| user.display_name())
             .to_owned();
     }
-    "Channel".to_owned()
+    dc_intl::tr("Channel").to_owned()
 }
 
 /// A tab's picture: the server's icon or its letters, the person's avatar or the group's icon, and a glyph while
@@ -647,7 +647,7 @@ struct Sizes {
 }
 
 fn bookmark_bar_row(cfg: &Cfg) -> Entry {
-    Entry::Row(Row::new(Act::PluginBookmarkBar, "Bookmark Bar").check(cfg.show_bookmark_bar))
+    Entry::Row(Row::new(Act::PluginBookmarkBar, dc_intl::tr("Bookmark Bar")).check(cfg.show_bookmark_bar))
 }
 
 impl Root {
@@ -740,7 +740,7 @@ impl Root {
                     dc_intl::t(if tab.pinned { "LvKSA8" } else { "Aiucjd" }),
                 )),
                 Entry::Row(
-                    Row::new(Act::PluginTabCompact, "Compact")
+                    Row::new(Act::PluginTabCompact, dc_intl::tr("Compact"))
                         .check(tab.compact)
                         // A pinned tab that is an icon has no wider form.
                         .disabled(tab.pinned && cfg.pinned_as_icons),
@@ -765,7 +765,7 @@ impl Root {
                     ),
                     (
                         Act::PluginTabsCloseLeft,
-                        "Close Tabs to the Left",
+                        dc_intl::tr("Close Tabs to the Left"),
                         Close::Left,
                     ),
                 ] {
@@ -774,7 +774,7 @@ impl Root {
                     ));
                 }
                 out.push(Entry::Row(
-                    Row::new(Act::PluginTabReopen, "Reopen Closed Tab")
+                    Row::new(Act::PluginTabReopen, dc_intl::tr("Reopen Closed Tab"))
                         .disabled(st.closed_history.is_empty()),
                 ));
             }
@@ -804,7 +804,7 @@ impl Root {
         out.extend([
             Entry::Row(Row::new(Act::OpenInNewTab, dc_intl::t("5Qo0S6"))),
             Entry::Separator,
-            Entry::Row(Row::new(Act::PluginBookmarkDelete, "Delete Bookmark")),
+            Entry::Row(Row::new(Act::PluginBookmarkDelete, dc_intl::tr("Delete Bookmark"))),
             Entry::Separator,
             bookmark_bar_row(&cfg),
         ]);
@@ -1664,9 +1664,7 @@ impl Root {
                 div()
                     .text_size(px(12.))
                     .text_color(color("--text-muted"))
-                    .child(format!(
-                        "{tab_count} open tab(s), {preset_count} saved preset tab(s), {bm_count} bookmark(s)."
-                    )),
+                    .child(dc_intl::msg!("plugin.channel-tabs.open-tab-s-saved-preset-tab", tabs = tab_count, presets = preset_count, bookmarks = bm_count)),
             )
             .child(
                 div()
@@ -1674,7 +1672,7 @@ impl Root {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        action_chip("ct-save-preset", "Save Current Tabs as Preset", true, false)
+                        action_chip("ct-save-preset", dc_intl::tr("Save Current Tabs as Preset"), true, false)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 STATE.with(|c| {
                                     let mut st = c.borrow_mut();
@@ -1692,18 +1690,18 @@ impl Root {
                                 if let Some(a) = acc {
                                     save_to_storage(a);
                                 }
-                                this.show_success_toast("Saved startup tab preset.".to_owned(), cx);
+                                this.show_success_toast(dc_intl::tr("Saved startup tab preset.").to_owned(), cx);
                                 cx.notify();
                             })),
                     )
                     .child(
-                        action_chip("ct-clear-preset", "Clear Preset", false, false).on_click(
+                        action_chip("ct-clear-preset", dc_intl::tr("Clear Preset"), false, false).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 STATE.with(|c| c.borrow_mut().preset_tabs.clear());
                                 if let Some(a) = acc {
                                     save_to_storage(a);
                                 }
-                                this.show_success_toast("Cleared startup tab preset.".to_owned(), cx);
+                                this.show_success_toast(dc_intl::tr("Cleared startup tab preset.").to_owned(), cx);
                                 cx.notify();
                             }),
                         ),

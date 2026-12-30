@@ -22,6 +22,8 @@ pub(crate) struct ServerShopProduct {
     pub id: String,
     pub name: String,
     pub price: String,
+    /// The price in minor units, for the sorting; `None` without a price.
+    pub price_minor: Option<i64>,
     pub is_bundle: bool,
     pub description: String,
     /// Downloadable attachments `(id, filename, size_bytes)` (module 733230 / 59375).
@@ -103,18 +105,6 @@ impl ServerShopSort {
     }
 }
 
-/// Parses a formatted price string like `"$4.99"` to minor cents for module 324269 price sorting.
-pub(crate) fn parse_product_price_cents(price: &str) -> u64 {
-    let digits: String = price
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    digits
-        .parse::<f64>()
-        .ok()
-        .map_or(u64::MAX, |v| (v * 100.).round() as u64)
-}
-
 /// Module 324269: returns indices into `products` sorted according to `sort`.
 pub(crate) fn sorted_server_shop_indices(
     products: &[ServerShopProduct],
@@ -124,13 +114,11 @@ pub(crate) fn sorted_server_shop_indices(
     match sort {
         ServerShopSort::NewestArrivals => {}
         ServerShopSort::PriceAsc => {
-            indices.sort_by_key(|&i| parse_product_price_cents(&products[i].price));
+            indices.sort_by_key(|&i| (products[i].price_minor.is_none(), products[i].price_minor));
         }
         ServerShopSort::PriceDesc => {
-            indices.sort_by(|&a, &b| {
-                parse_product_price_cents(&products[b].price)
-                    .cmp(&parse_product_price_cents(&products[a].price))
-            });
+            let key = |i: usize| (products[i].price_minor.is_none(), products[i].price_minor);
+            indices.sort_by_key(|&i| std::cmp::Reverse(key(i)));
         }
         ServerShopSort::Name => {
             indices.sort_by(|&a, &b| {
@@ -928,7 +916,7 @@ impl Root {
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-muted"))
-                                        .child(dc_intl::t("qe4kTa").to_uppercase()),
+                                        .child(dc_intl::uppercase(dc_intl::t("qe4kTa"))),
                                 )
                                 .child(
                                     div()
@@ -988,7 +976,7 @@ impl Root {
                                                         .text_size(px(11.))
                                                         .font_weight(FontWeight(700.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(dc_intl::t("mBvLev").to_uppercase()),
+                                                        .child(dc_intl::uppercase(dc_intl::t("mBvLev"))),
                                                 )
                                                 .children(
                                                     ServerShopSort::MENU_ORDER.into_iter().map(
@@ -1398,7 +1386,7 @@ impl Root {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--text-muted"))
-                                            .child(dc_intl::t("DWYJua").to_uppercase()),
+                                            .child(dc_intl::uppercase(dc_intl::t("DWYJua"))),
                                     )
                                     .children(att_rows),
                             )
@@ -1414,7 +1402,7 @@ impl Root {
                                                     .text_size(px(11.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(dc_intl::t("o9xphc").to_uppercase()),
+                                                    .child(dc_intl::uppercase(dc_intl::t("o9xphc"))),
                                             )
                                             .child(pill),
                                     )
@@ -1769,6 +1757,12 @@ impl Root {
                             .child(body_text),
                     )
                     .when(!report.submitted, |col| {
+                        let [terms, guidelines] = [0, 1].map(|index| {
+                            super::message_text::tagged_texts("jkvpmk", "$link")
+                                .into_iter()
+                                .nth(index)
+                                .unwrap_or_default()
+                        });
                         col.child(
                             div()
                                 .flex()
@@ -1781,7 +1775,7 @@ impl Root {
                                         .text_size(px(13.))
                                         .text_color(color("--text-link"))
                                         .hover(|s| s.underline())
-                                        .child("Server Monetization Terms")
+                                        .child(terms)
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.open_url(MONETIZATION_TERMS);
                                         })),
@@ -1793,7 +1787,7 @@ impl Root {
                                         .text_size(px(13.))
                                         .text_color(color("--text-link"))
                                         .hover(|s| s.underline())
-                                        .child("Community Guidelines")
+                                        .child(guidelines)
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.open_url(COMMUNITY_GUIDELINES);
                                         })),
@@ -1921,6 +1915,7 @@ impl Root {
             id: "p1".to_owned(),
             name: "Starter Wallpaper Pack".to_owned(),
             price: "$3.99".to_owned(),
+            price_minor: Some(399),
             is_bundle: true,
             description: "4K wallpapers plus an exclusive Patron role badge.".to_owned(),
             attachments: vec![
@@ -1951,6 +1946,7 @@ impl Root {
                     id: "p2".to_owned(),
                     name: "VIP Color Role".to_owned(),
                     price: "$2.99".to_owned(),
+                    price_minor: Some(299),
                     is_bundle: false,
                     description: "Stand out in the member list with custom flair.".to_owned(),
                     attachments: Vec::new(),
@@ -2563,7 +2559,7 @@ impl Root {
         let guild = self.stores.guild(guild_id);
         let guild_name = guild
             .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Server Shop".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Server Shop").to_owned());
         let products = self
             .fetched
             .get(&listings_key)
@@ -2678,14 +2674,14 @@ pub(crate) fn parse_server_shop_products(
             let description = item["description"].as_str().unwrap_or_default().to_owned();
             let published = item["published"].as_bool().unwrap_or(true);
             let has_entitlement = item["has_entitlement"].as_bool().unwrap_or(false);
-            let price = if let Some(amount) = item["price"]["amount"].as_i64() {
-                let currency = item["price"]["currency"].as_str().unwrap_or("usd");
-                dc_state::premium::format_minor(amount, currency)
-            } else if let Some(tier) = item["price_tier"].as_i64() {
-                dc_state::premium::format_minor(tier, "usd")
-            } else {
-                String::new()
+            let currency = item["price"]["currency"].as_str().unwrap_or("usd");
+            let (price_minor, currency) = match item["price"]["amount"].as_i64() {
+                Some(amount) => (Some(amount), currency),
+                None => (item["price_tier"].as_i64(), "usd"),
             };
+            let price = price_minor
+                .map(|amount| dc_state::premium::format_minor(amount, currency))
+                .unwrap_or_default();
             let attachments: Vec<(String, String, u64)> = item["attachments"]
                 .as_array()
                 .into_iter()
@@ -2741,6 +2737,7 @@ pub(crate) fn parse_server_shop_products(
                 id,
                 name,
                 price,
+                price_minor,
                 is_bundle,
                 description,
                 attachments,
@@ -2811,10 +2808,11 @@ mod tests {
         ] {
             assert!(dc_intl::has_key(key), "missing 324269 key {key}");
         }
-        let mk = |name: &str, price: &str| ServerShopProduct {
+        let mk = |name: &str, price: &str, minor: i64| ServerShopProduct {
             id: name.into(),
             name: name.into(),
             price: price.into(),
+            price_minor: Some(minor),
             is_bundle: false,
             description: String::new(),
             attachments: Vec::new(),
@@ -2826,9 +2824,10 @@ mod tests {
             published: true,
         };
         let list = vec![
-            mk("Zeta", "$9.99"),
-            mk("Alpha", "$2.50"),
-            mk("Beta", "$5.00"),
+            // As German writes them: the text says nothing about the order.
+            mk("Zeta", "9,99\u{a0}$", 999),
+            mk("Alpha", "2,50\u{a0}$", 250),
+            mk("Beta", "5,00\u{a0}$", 500),
         ];
         assert_eq!(
             sorted_server_shop_indices(&list, ServerShopSort::PriceAsc),

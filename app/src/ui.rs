@@ -232,6 +232,7 @@ mod member_actions;
 mod message_header;
 mod message_kinds;
 mod message_requests;
+mod message_text;
 mod message_tips;
 mod platform_presence;
 mod premium_announcement_modal;
@@ -263,7 +264,7 @@ mod stickers;
 mod stream_previews;
 mod stream_report;
 mod stream_zoom;
-mod timestamps;
+pub(crate) mod timestamps;
 mod top_emoji;
 mod tray;
 mod typing_avatar;
@@ -279,7 +280,10 @@ pub(crate) use voice_message::fetch as fetch_sound;
 #[cfg(feature = "capture")]
 pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
+pub(crate) use notifications::heard_message;
+pub(crate) use plugin_hooks::silence_users::is_silenced as silenced_author;
 mod account_switcher;
+mod other_accounts;
 mod app_widget;
 mod av_errors;
 #[cfg(feature = "capture")]
@@ -297,6 +301,7 @@ mod coded_link_cards;
 mod command_permissions;
 mod discover;
 mod drafts;
+pub(crate) mod emoji_sets;
 mod emoji_studio;
 mod favorite_nickname;
 mod favorites;
@@ -479,6 +484,7 @@ pub(crate) mod server_welcome_new;
 #[cfg(feature = "capture")]
 pub(crate) use server_landing::FORCE_LANDING;
 mod accept_invite;
+mod activity_instance_embed;
 mod activity_invite_embed;
 mod app_test_mode;
 mod boost_uncancel;
@@ -589,6 +595,7 @@ mod voice_sounds;
 mod voice_user_popout;
 mod voice_video;
 mod voice_view;
+mod wallpaper;
 mod web_presence;
 
 use motion::Transitions as _;
@@ -746,7 +753,7 @@ fn theme_mention_mark(look: dc_themes::MentionLook) -> Option<gpui::Div> {
 
 /// `label` as the theme's `text-transform` shows it.
 fn theme_label(label: String, style: dc_themes::LabelStyle) -> String {
-    if style.uppercase { label.to_uppercase() } else { label }
+    if style.uppercase { dc_intl::uppercase(&label) } else { label }
 }
 
 /// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
@@ -2131,6 +2138,8 @@ pub struct Root {
     profile_fetches: profile_fetch::ProfileFetches,
     inline_videos: Rc<RefCell<inline_video::Cache>>,
     gif_tiles: Rc<RefCell<gif_tiles::Cache>>,
+    /// The animated wallpaper of a CSS theme (`wallpaper.rs`).
+    wallpaper: wallpaper::Player,
     /// The super reaction effects that play (`burst_effects.rs`).
     burst_playing: Rc<RefCell<burst_effects::Playing>>,
     video_hub: Rc<RefCell<video_player::VideoHub>>,
@@ -2281,6 +2290,8 @@ pub struct Root {
     /// The downloaded pictures, with the retry state of the ones asked for through `request_image`.
     images: image_retry::Images,
     requested: HashSet<String>,
+    /// The look of the emoji the pictures here were asked for with (`emoji_sets::generation`).
+    emoji_look: u64,
     emoji_cells: picker::CellLoadState,
     /// The select image and image crop modals (`image_crop`).
     image_crop: image_crop::State,
@@ -2570,6 +2581,7 @@ pub struct Root {
     soundboard_echo: soundboard_echo::SoundboardEchoState,
     badge_modal: Option<badge_modal::BadgeModal>,
     plugin_friendship_rank_modal: Option<plugin_hooks::friendship_ranks::RankModal>,
+    plugin_dialogs: plugin_hooks::dialogs::Shown,
     plugin_window_title: Option<String>,
     /// The application storefront modal (module 719847, `app_storefront`).
     app_storefront: Option<app_storefront::Open>,
@@ -3161,6 +3173,7 @@ impl Root {
             this.release_videos(cx);
             this.release_gif_tiles(cx);
             this.release_call_background(cx);
+            this.stop_wallpaper(None, cx);
         })
         .detach();
         audio_menu::restore_audio_prefs();
@@ -3204,6 +3217,7 @@ impl Root {
             profile_fetches: Default::default(),
             inline_videos: Default::default(),
             gif_tiles: Default::default(),
+            wallpaper: Default::default(),
             burst_playing: Default::default(),
             video_hub: Rc::new(RefCell::new(video_player::VideoHub::new())),
             fetch_failures: HashMap::new(),
@@ -3309,6 +3323,7 @@ impl Root {
             recent_dm_cycle: None,
             images: image_retry::Images::default(),
             requested: HashSet::new(),
+            emoji_look: emoji_sets::generation(),
             emoji_cells: picker::CellLoadState::default(),
             image_crop: Default::default(),
             emoji_studio: None,
@@ -3470,6 +3485,7 @@ impl Root {
             soundboard_echo: Default::default(),
             badge_modal: None,
             plugin_friendship_rank_modal: None,
+            plugin_dialogs: Default::default(),
             plugin_window_title: None,
             app_storefront: None,
             frames_announcement: false,
@@ -4253,6 +4269,10 @@ impl Root {
             Update::NotificationClicked(channel)
                 if self.plugin_notification_clicked(channel, cx) => {}
             Update::NotificationClicked(channel) => self.open_notification_channel(channel, cx),
+            Update::OtherAccountClicked { account, channel } => {
+                self.other_account_clicked(account, channel, cx);
+            }
+            Update::OtherAccount(account, news) => self.other_account_news(account, news, cx),
             Update::Tray(action) => self.tray_action(action, cx),
             Update::Updater => cx.notify(),
             Update::SpotifySocket { account, connected } => {
@@ -4977,6 +4997,8 @@ impl Root {
                     } else {
                         self.after_ready(cx);
                     }
+                    self.open_waiting_channel(false, cx);
+                    self.watch_accounts(true, cx);
                     // `CONNECTION_OPEN` ends every load, and the messages waiting for one go.
                     self.send_pump();
                     if start_cache::enabled() {
@@ -4991,6 +5013,7 @@ impl Root {
                     }
                 }
                 if name == "READY_SUPPLEMENTAL" {
+                    self.open_waiting_channel(true, cx);
                     if self.guild.is_none() {
                         self.request_group_images();
                     }
@@ -5974,6 +5997,7 @@ impl Root {
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
                     self.app_widget_record_answered(&app);
+                    self.name_activities();
                     self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;
@@ -6080,8 +6104,7 @@ impl Root {
                             let msg = body["body"]["message"]
                                 .as_str()
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or("Unable to join server.")
-                                .to_owned();
+                                .map_or_else(|| format!("{}.", dc_intl::t("u/xsK9")), str::to_owned);
                             self.put_app_toast(msg, false, cx);
                         }
                         cx.notify();
@@ -6742,7 +6765,7 @@ impl Root {
                 } else {
                     self.stores.saved.entry((channel, message)).or_insert(None);
                 }
-                self.put_app_toast("Unable to save message.".to_owned(), false, cx);
+                self.put_app_toast(dc_intl::tr("Unable to save message.").to_owned(), false, cx);
             }
             Update::ReactFailed {
                 channel,
@@ -6928,6 +6951,20 @@ impl Root {
             tint,
         });
         let _ = self.requests.send(Request::EmojiButtonSprites);
+    }
+
+    /// Once a frame: after another set was chosen, or a theme brought or took away its emoji, the emoji that are drawn
+    /// are asked for again. Each keeps its old picture until the new one is here.
+    fn sync_emoji_look(&mut self, cx: &mut Context<Self>) {
+        let look = emoji_sets::generation();
+        if std::mem::replace(&mut self.emoji_look, look) == look {
+            return;
+        }
+        self.images.outdate(emoji_sets::is_discord_emoji);
+        self.request_emoji_button();
+        self.request_visible_picker_cells();
+        self.each_chat(Self::request_open_autocomplete_emoji_cells);
+        cx.defer(|cx| cx.refresh_windows());
     }
 
     fn sync_ready_dm_cache(&mut self, force: bool) {
@@ -7809,6 +7846,9 @@ impl Root {
             }
         }
         self.images.forget_lost();
+        for (key, url) in self.images.take_outdated() {
+            let _ = self.requests.send(Request::Image { key, url });
+        }
         for (key, url) in self.images.take_wants() {
             if self.images.take_evicted_url(&key).is_some() {
                 self.requested.remove(&key);
@@ -8275,6 +8315,11 @@ impl Root {
         member_list: bool,
     ) -> Option<Rgba> {
         let guild = self.guild_by_id(guild_id);
+        // Not in the pinned client: EditUsers (`plugin_hooks/edit_users.rs`), IrcColors and CustomUserColors.
+        if let Some(edited) = crate::plugins::edit_users::name_color(user, role_color.is_some()) {
+            return Some(gpui::rgb(edited));
+        }
+
         if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
             return Some(gpui::rgb(irc));
         }
@@ -8378,20 +8423,53 @@ impl Root {
         .into_any_element()
     }
 
-    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour IrcColors or
+    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour EditUsers, IrcColors or
     /// CustomUserColors gives the person takes the gradient's place (the latter's `wrapMessageColorProps` keeps
     /// `primaryColor` alone).
     fn name_gradient_of(&self, user: &User, member_list: bool) -> Option<dc_state::RoleColors> {
-        let colors = self.role_gradient_of(user)?;
-        let taken = self
-            .irc_color_for(user.id, self.role_color_of(user.id), member_list)
-            .is_some()
-            || plugin_hooks::custom_user_colors::chat_color_rgb(
-                user.id,
-                self.current_guild().is_some(),
-            )
-            .is_some();
+        self.name_gradient_in(self.guild, user.id, member_list)
+    }
+
+    fn name_gradient_in(
+        &self,
+        guild_id: Option<Id>,
+        user: Id,
+        member_list: bool,
+    ) -> Option<dc_state::RoleColors> {
+        if !self.role_names_colored() {
+            return None;
+        }
+        let colors = self.role_gradient_by_id_in(guild_id, user)?;
+        let guild = self.guild_by_id(guild_id);
+        let role_color = guild.and_then(|guild| {
+            let member = self.stores.members.get(guild.id, user)?;
+            guild.role_color(&member.roles)
+        });
+        let taken = crate::plugins::edit_users::name_color(user, role_color.is_some()).is_some()
+            || self.irc_color_for(user, role_color, member_list).is_some()
+            || plugin_hooks::custom_user_colors::chat_color_rgb(user, guild.is_some()).is_some();
         (!taken).then_some(colors)
+    }
+
+    /// The name over a message that is shown outside its channel (the inbox, the picture viewer, a dialog), as the
+    /// chat of `guild_id` draws it at rest: the font and the role's gradient. The solid colour is the caller's.
+    pub(super) fn message_name_in(
+        &self,
+        guild_id: Option<Id>,
+        key: String,
+        user: &User,
+    ) -> AnyElement {
+        name_styles::name(
+            key,
+            self.guild_display_name_in(guild_id, user),
+            self.name_styles(user, guild_id).as_ref(),
+            name_styles::Display::Font,
+        )
+        .role_gradient(
+            self.name_gradient_in(guild_id, user.id, false)
+                .map(|colors| (colors, false)),
+        )
+        .into_any_element()
     }
 
     /// The gradient pair of the user's colour role in the open server, when names show role colours in the name
@@ -8457,7 +8535,7 @@ impl Root {
         }
         self.guild_by_id(guild_id)
             .and_then(|guild| self.stores.members.get(guild.id, user.id))
-            .and_then(|member| member.nick.clone())
+            .and_then(|member| member.shown_nick().map(str::to_owned))
             .unwrap_or_else(|| self.concealed_display_name(user).0)
     }
 
@@ -9066,8 +9144,6 @@ impl Root {
 
     /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
     fn rebuild_rows_only(&mut self) {
-        // Other rows: a link the pointer was last found over may be gone (`inline::middle_press_on_link`).
-        crate::inline::forget_link_under_pointer();
         self.request_invites();
         self.request_coded_links();
         self.request_gift_codes();
@@ -13732,7 +13808,7 @@ impl Root {
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.open_settings_section(
-                                                            dc_intl::tr("Server Boost"),
+                                                            "Server Boost",
                                                             cx,
                                                         );
                                                     })),
@@ -13926,12 +14002,11 @@ impl Root {
                                 }),
                         )
                         .child(
-                            if mentions {
+                            dc_intl::uppercase(if mentions {
                                 dc_intl::tr("New Mentions")
                             } else {
                                 dc_intl::tr("New Unreads")
-                            }
-                            .to_uppercase(),
+                            }),
                         ),
                 )
                 .into_any_element(),
@@ -14442,9 +14517,9 @@ impl Root {
                                     "mic",
                                     Tip::text(
                                         dc_intl::tr(if mic_muted {
-                                            dc_intl::tr("Unmute")
+                                            "Unmute"
                                         } else {
-                                            dc_intl::tr("Mute")
+                                            "Mute"
                                         }),
                                         Side::Top,
                                     ),
@@ -14671,9 +14746,9 @@ impl Root {
                                             "mic",
                                             Tip::text(
                                                 dc_intl::tr(if mic_muted {
-                                                    dc_intl::tr("Unmute")
+                                                    "Unmute"
                                                 } else {
-                                                    dc_intl::tr("Mute")
+                                                    "Mute"
                                                 }),
                                                 Side::Top,
                                             ),
@@ -17057,10 +17132,10 @@ impl Root {
                 } else if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| {
                         this.in_view(view, |this| {
-                            if event {
+                            if !event {
+                                this.middle_follow_link(&url, &label, cx);
+                            } else if links::middle_click_opens(links::Anchor::Link) {
                                 this.follow_untrusted_link(&url, cx);
-                            } else {
-                                this.follow_link(&url, &label, cx);
                             }
                         });
                     });
@@ -18164,6 +18239,7 @@ impl Root {
                 self.activity_invite_embed(message, cx),
                 self.message_stickers(message.id, &sticker_items, cx),
                 self.message_components(message, cx),
+                self.activity_instance_embed(message, cx),
                 // `renderSafetySystemNotification` (module 679636): last of the accessories.
                 self.safety_system_notice(message, cx),
             ]
@@ -19115,7 +19191,7 @@ impl Root {
                                             .text_size(px(12.))
                                             .italic()
                                             .text_color(color("--text-muted"))
-                                            .child("↓ Replying to blocked message")
+                                            .child(dc_intl::tr("↓ Replying to blocked message"))
                                             .into_any_element(),
                                     )
                                 }
@@ -20330,7 +20406,7 @@ impl Root {
                         this.child(
                             self.with_tip(
                                 "edit-add-attachments",
-                                Tip::text("Add Attachments", Side::Top),
+                                Tip::text(dc_intl::tr("Add Attachments"), Side::Top),
                                 div()
                                     .size(px(32.))
                                     .flex()
@@ -21113,9 +21189,9 @@ impl Root {
                 "silent-message-toggle",
                 tooltip::Tip::text(
                     if silent {
-                        "Disable Silent Message"
+                        dc_intl::tr("Disable Silent Message")
                     } else {
-                        "Enable Silent Message"
+                        dc_intl::tr("Enable Silent Message")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21203,9 +21279,9 @@ impl Root {
                 "signature-toggle",
                 tooltip::Tip::text(
                     if enabled {
-                        "Disable Signature"
+                        dc_intl::tr("Disable Signature")
                     } else {
-                        "Enable Signature"
+                        dc_intl::tr("Enable Signature")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21227,9 +21303,9 @@ impl Root {
                 "talk-in-reverse-toggle",
                 tooltip::Tip::text(
                     if active {
-                        "Disable Talk In Reverse"
+                        dc_intl::tr("Disable Talk In Reverse")
                     } else {
-                        "Enable Talk In Reverse"
+                        dc_intl::tr("Enable Talk In Reverse")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21259,9 +21335,9 @@ impl Root {
                 "hide-chat-buttons-toggle",
                 tooltip::Tip::text(
                     if state.open {
-                        "Hide Chat Buttons"
+                        dc_intl::tr("Hide Chat Buttons")
                     } else {
-                        "Show Chat Buttons"
+                        dc_intl::tr("Show Chat Buttons")
                     },
                     tooltip::Side::Top,
                 ),
@@ -22406,28 +22482,33 @@ fn window_controls_tinted(size: f32, tint: fn(&str) -> gpui::Rgba) -> AnyElement
 
 /// How a downloaded picture is decoded: by its key for the vector kinds, else by its first bytes.
 fn image_format(key: &str, bytes: &[u8]) -> ImageFormat {
-    if key.starts_with("emoji:")
-        || key.starts_with("filekind:")
-        || bytes.starts_with(b"<svg")
-        || bytes.starts_with(b"<?xml")
-    {
-        ImageFormat::Svg
-    } else if bytes.starts_with(b"\x89PNG") {
+    // The bytes first: an emoji of another set (`emoji_sets`) may be a picture.
+    if bytes.starts_with(b"\x89PNG") {
         ImageFormat::Png
     } else if bytes.starts_with(b"RIFF") {
         ImageFormat::Webp
     } else if bytes.starts_with(b"GIF8") {
         ImageFormat::Gif
+    } else if bytes.starts_with(b"\xff\xd8") {
+        ImageFormat::Jpeg
+    } else if key.starts_with("emoji:")
+        || key.starts_with("filekind:")
+        || bytes.starts_with(b"<svg")
+        || bytes.starts_with(b"<?xml")
+    {
+        ImageFormat::Svg
     } else {
         ImageFormat::Jpeg
     }
 }
 
 fn avatar_source(user: &User) -> (String, String) {
-    // Not in the pinned client: UserPFP's avatar (`plugin_hooks/userpfp.rs`).
-    if let Some(url) = plugin_hooks::userpfp_avatar(user, false) {
-        return (format!("userpfp:{url}"), url);
-    }
+    // Not in the pinned client: EditUsers' and UserPFP's avatars (`plugin_hooks/edit_users.rs`).
+    plugin_hooks::edit_users::custom_avatar(user, false).unwrap_or_else(|| own_avatar_source(user))
+}
+
+/// `avatar_source` of the avatar the account itself has.
+fn own_avatar_source(user: &User) -> (String, String) {
     match &user.avatar {
         // Clyde's local notices: the bot's own image, a client asset (`/assets/9380e4b5bd8d267c.png` in the row of
         // design/dom/failed-message/clyde-notice-darker-cozy.json).
@@ -22460,6 +22541,10 @@ const MEMBER_ROW_SIDE: u32 = 128;
 /// `avatar_source` for a picture whose file side is `side` (module 486020 `kr(size * devicePixelRatio)`): the rows'
 /// file up to its side, a file of its own above it.
 fn avatar_source_at(user: &User, side: u32) -> (String, String) {
+    // Not in the pinned client: a chosen avatar has one file for every side (`plugin_hooks/edit_users.rs`).
+    if let Some(custom) = plugin_hooks::edit_users::custom_avatar(user, false) {
+        return custom;
+    }
     match &user.avatar {
         Some(hash) if side > AVATAR_ROW_SIDE && !(user.bot && user.id == 1 && hash == "clyde") => (
             format!("avatar:{}:{hash}@{side}", user.id),
@@ -22551,6 +22636,7 @@ impl Render for Root {
         self.font_loader_ensure_registered(window);
         note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);
+        self.sync_emoji_look(cx);
         let frame_background = self.frame_background(window);
         #[cfg(target_os = "windows")]
         self.sync_glass_caption(window, cx);
@@ -22801,15 +22887,15 @@ impl Render for Root {
                 (
                     self.pref_on("display_name_styles", true),
                     settings::client_theme::active().map(|swatch| swatch.name),
-                    settings::client_theme::previewing(),
-                    settings::client_theme::generation(),
-                    crate::themes::generation(),
+                    regions::shared_look(settings::client_theme::previewing() as u64),
+                    regions::shared_look(settings::client_theme::generation() as u64),
+                    regions::shared_look(crate::themes::generation()),
                     self.pref_index(settings::prefs::TIME_FORMAT, 0),
-                    dc_intl::generation(),
+                    regions::shared_look(dc_intl::generation()),
                     self.combined_sidebar_width().to_bits(),
                 ),
                 (
-                    crate::plugins::revision(),
+                    regions::shared_look(crate::plugins::revision()),
                     self.ui_density() as u8,
                     self.rail_width().to_bits(),
                     self.member_list_width().to_bits(),
@@ -23094,27 +23180,9 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.passcode_escape(window, cx)
-                        || this.draft_navigator_escape(cx)
-                        || this.scheduled_messages_escape(cx)
-                        || plugin_hooks::gif_collections::close_modal()
-                        || plugin_hooks::decode_base64::close()
-                        || plugin_hooks::view_raw::close()
-                        || plugin_hooks::custom_user_colors::close()
-                        || plugin_hooks::duplicate_category::close()
+                    && (this.plugin_dialog_escape(window, cx)
                         || plugin_hooks::find_reply::close()
-                        || plugin_hooks::in_role::close()
-                        || plugin_hooks::ghosted::close_modal()
-                        || plugin_hooks::voice_channel_log::close_modal()
-                        || plugin_hooks::better_sessions::close_rename()
-                        || plugin_hooks::custom_folder_icons::close_modal()
-                        || plugin_hooks::equicord_toolbox::close()
-                        || plugin_hooks::new_plugins_manager::close_modal()
-                        || plugin_hooks::profile_sets::close_modal()
-                        || plugin_hooks::invisible_chat::close_modals()
-                        || plugin_hooks::timezones::close_modal()
-                        || plugin_hooks::translate::close_modal()
-                        || plugin_hooks::review_db::close())
+                        || plugin_hooks::equicord_toolbox::close())
                 {
                     cx.stop_propagation();
                     return;
@@ -23429,10 +23497,6 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.screen_recorder_escape(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
                 if keys.key == "escape" && this.overlay_survey.take().is_some() {
                     cx.notify();
                     cx.stop_propagation();
@@ -23709,10 +23773,7 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    // Not in the pinned client: MessageLoggerEnhanced's log view, over the rest
-                    // (`plugin_hooks/message_logger_enhanced.rs`).
-                    && (this.message_logger_enhanced_escape(cx)
-                        || this.oauth_escape(cx)
+                    && (this.oauth_escape(cx)
                         || this.now_playing_escape(cx)
                         || this.activity_dialog_escape(cx)
                         || this.activity_shelf_escape(cx))
@@ -24050,7 +24111,7 @@ impl Render for Root {
             })
             .children({
                 let size = window.viewport_size();
-                self.theme_backdrop(f32::from(size.width), f32::from(size.height))
+                self.theme_backdrop(f32::from(size.width), f32::from(size.height), window, cx)
             })
             // Any mouse press ends keyboard mode (module 203480 listens on the window). The listener above is tied
             // to this element's hitbox, which a layer that takes the mouse (User Settings, a dialog) covers: a press
@@ -24965,8 +25026,6 @@ impl Render for Root {
             .children(self.leaving_modal(cx))
             .children(self.voice_dialog_layer(cx))
             .children(self.pin_modal(cx))
-            // Not in the pinned client: SendTimestamps' Timestamp Picker (`plugin_hooks/send_timestamps.rs`).
-            .children(self.send_timestamps_modal(cx))
             .children(self.voice_discard_modal(cx))
             .children(
                 self.layer_of(self.layer_views.too_long, None, |this| this.too_long_modal(cx))
@@ -25033,59 +25092,10 @@ impl Render for Root {
             .children(self.mentions_filter_layer(cx))
             .children(self.friend_menu_layer(cx))
             .children(self.remove_friend_modal(cx))
-            // Not in the pinned client: ServerInfo's dialog (`plugin_hooks/server_info.rs`).
-            .children(self.server_info_layer(cx))
-            // Not in the pinned client: MessageTags' tag dialog (`plugin_hooks/message_tags.rs`).
-            .children(self.message_tags_dialog(window, cx))
-            // Not in the pinned client: VoiceMessages' dialog (`plugin_hooks/voice_messages.rs`).
-            .children(self.voice_messages_dialog(cx))
-            // Not in the pinned client: ClipUpload's dialog (`plugin_hooks/clip_upload.rs`).
-            .children(self.clip_upload_dialog(cx))
-            // Not in the pinned client: ScreenRecorder's source picker (`plugin_hooks/screen_recorder.rs`).
-            .children(self.screen_recorder_dialog(cx))
-            // Not in the pinned client: HideServers' modal (`plugin_hooks/hide_servers.rs`).
-            .children(self.hidden_servers_dialog(cx))
             // Not in the pinned client: RecentDMSwitcher's cycling overlay (`plugin_hooks/recent_dm_switcher.rs`).
             .children(self.recent_dm_switcher_layer(cx))
-            .children(self.draft_navigator_layer(cx))
-            .children(self.scheduled_messages_layer(cx))
-            .children(self.command_palette_layer(cx))
-            .children(self.keyboard_navigation_layer(cx))
-            .children(self.gif_collections_dialog(window, cx))
-            .children(self.decode_base64_dialog(cx))
-            .children(self.view_raw_dialog(cx))
-            .children(self.in_role_modal(cx))
-            .children(self.ghosted_dialog(cx))
-            .children(self.voice_channel_log_dialog(cx))
-            .children(self.custom_user_colors_dialog(cx))
-            .children(self.duplicate_category_dialog(cx))
-            // Not in the pinned client: Quoter's dialog (`plugin_hooks/quoter.rs`).
-            .children(self.quoter_dialog(window, cx))
-            // Not in the pinned client: GifMaker's dialog (`plugin_hooks/gif_maker.rs`).
-            .children(self.gif_maker_dialog(window, cx))
-            // Not in the pinned client: UserPFP's Custom Avatar dialog (`plugin_hooks/userpfp.rs`).
-            .children(self.userpfp_dialog(window, cx))
-            // Not in the pinned client: Decor's dialogs (`plugin_hooks/decor.rs`).
-            .children(self.decor_dialog(window, cx))
-            // Not in the pinned client: VoiceMessageTranscriber's dialogs
-            // (`plugin_hooks/voice_message_transcriber.rs`).
-            .children(self.transcriber_layer(window, cx))
-            // Not in the pinned client: ZipPreview's file dialog (`plugin_hooks/zip_preview.rs`).
-            .children(self.zip_preview_dialog(window, cx))
-            // Not in the pinned client: PermissionsViewer's dialog (`plugin_hooks/permissions_viewer.rs`).
-            .children(self.permissions_viewer_dialog(window, cx))
-            // Not in the pinned client: MessageLogger's edit history (`plugin_hooks/message_logger.rs`).
-            .children(self.message_logger_dialog(cx))
-            // Not in the pinned client: MessageLoggerEnhanced's log view (`plugin_hooks/message_logger_enhanced.rs`).
-            .children(self.message_logger_enhanced_dialog(cx))
-            // Not in the pinned client: ExpressionManager's clone dialog and confirmations
-            // (`plugin_hooks/expression_manager.rs`).
-            .children(self.expression_manager_dialogs(cx))
-            .children(self.login_with_qr_dialog(window, cx))
-            .children(self.sekai_stickers_dialog(window, cx))
-            .children(self.song_spotlight_dialog(window, cx))
-            .children(self.better_image_editor_dialog(window, cx))
-            .children(self.remix_revived_dialog(window, cx))
+            // Not in the pinned client: the plugins' dialogs (`plugin_hooks/dialogs.rs`).
+            .children(self.page_plugin_dialogs(window, cx))
             .children(self.not_friend_modal(cx))
             .children(self.favorites_full_modal(cx))
             .children(self.chat_alert_modal(cx))
@@ -25302,7 +25312,6 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.badge_modal_layer(cx))
-            .children(self.friendship_rank_modal_layer(cx))
             .children(app_storefront)
             .children(self.frames_announcement_layer(cx))
             .children(self.age_verification_modal_layer(cx))
@@ -25347,20 +25356,12 @@ impl Render for Root {
             .children(self.app_toast_layer())
             .children(self.party_mode_overlay())
             .children(self.equicord_toolbox_popout(cx))
-            .children(self.better_sessions_modal(cx))
-            .children(self.passcode_dialog(cx))
-            .children(self.custom_folder_icon_modal(cx))
-            .children(self.new_plugins_modal(cx))
-            .children(self.profile_sets_modal(cx))
+            .children(self.collapsible_ui_detached_user_area(cx))
+            .children(self.collapsible_ui_restore_pill(cx))
+            .children(self.top_plugin_dialogs(window, cx))
             .children(snowfall)
             .children(self.cursor_buddy_overlay(cx))
             .children(self.toast_notifications_layer(cx))
-            .children(self.invisible_chat_modals(cx))
-            .children(self.timezones_modal(cx))
-            .children(self.translate_modal(cx))
-            .children(self.collapsible_ui_detached_user_area(cx))
-            .children(self.collapsible_ui_restore_pill(cx))
-            .children(self.review_db_modal(window, cx))
             // Not in the pinned client: the plugins' notification card (`plugin_hooks/plugin_notifications.rs`).
             .children(self.plugin_notification_layer(window, cx))
             .children(

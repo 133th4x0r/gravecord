@@ -626,7 +626,7 @@ impl Root {
                 {
                     continue;
                 }
-                out.push((member.user.clone(), member.nick.clone()));
+                out.push((member.user.clone(), member.shown_nick().map(str::to_owned)));
             }
         } else if let Some(dm) = channel_id.and_then(|id| {
             self.stores
@@ -984,11 +984,11 @@ impl Root {
                         super::media_image::custom_reaction_emoji_url(*id, false, false),
                     ),
                     picker::Item::Unicode(index) => {
-                        let emoji = &EMOJIS[usize::from(*index)];
-                        if emoji.sprite.is_none() {
-                            self.request_emoji_image(emoji.surrogates);
+                        let key = item.image_key(0);
+                        if picker::is_emoji_cell_key(&key) {
+                            sheet_cells.push(key);
                         } else {
-                            sheet_cells.push(item.image_key(0));
+                            self.request_emoji_image(EMOJIS[usize::from(*index)].surrogates);
                         }
                     }
                 },
@@ -1005,17 +1005,26 @@ impl Root {
         let Some(open) = self.autocomplete.open.as_ref() else {
             return;
         };
-        let cells: Vec<String> = open
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Emoji {
-                    item: item @ picker::Item::Unicode(index),
-                    ..
-                } if EMOJIS[usize::from(*index)].sprite.is_some() => Some(item.image_key(0)),
-                _ => None,
-            })
-            .collect();
+        let mut cells = Vec::new();
+        let mut pictures = Vec::new();
+        for entry in &open.entries {
+            let Entry::Emoji {
+                item: item @ picker::Item::Unicode(index),
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            let key = item.image_key(0);
+            if picker::is_emoji_cell_key(&key) {
+                cells.push(key);
+            } else {
+                pictures.push(EMOJIS[usize::from(*index)].surrogates);
+            }
+        }
+        for text in pictures {
+            self.request_emoji_image(text);
+        }
         if !cells.is_empty() {
             self.request_emoji_cells(cells);
         }
@@ -1286,7 +1295,7 @@ impl Root {
                     None,
                     &format!("@{name}"),
                     (*tint != 0).then_some(*tint),
-                    "Notify users with this role who have permission to view this channel."
+                    dc_intl::tr("Notify users with this role who have permission to view this channel.")
                         .to_owned(),
                     selected,
                 ),

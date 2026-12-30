@@ -413,7 +413,7 @@ impl Root {
         } else {
             let msg = body
                 .and_then(|v| v["message"].as_str())
-                .unwrap_or("Failed to reinstate subscription. Please try again.");
+                .unwrap_or(dc_intl::tr("Failed to reinstate subscription. Please try again."));
             modal.error = Some(msg.to_owned());
         }
         cx.notify();
@@ -767,7 +767,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(800.))
                                     .text_color(color("--text-strong"))
-                                    .child("NITRO ACTIVATED"),
+                                    .child(dc_intl::uppercase(dc_intl::t("QWljxE"))),
                             ),
                     ),
             )

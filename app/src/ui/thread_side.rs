@@ -1498,19 +1498,21 @@ impl Root {
                     .child(thread.name.clone()),
             )
             .children(owner.map(|(id, owner)| {
+                let (before, after) = super::message_text::around_message("imPXd5", "-", "usernameHook");
                 gpui::div()
                     .mb(px(2.))
                     .flex()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-default"))
-                    .child("Started by\u{a0}")
+                    .child(before)
                     .child(
                         gpui::div()
                             .font_weight(FontWeight(600.))
                             .text_color(self.guild_author_color(id, "--text-strong"))
                             .child(owner),
                     )
+                    .child(after)
             }))
             .into_any_element()
     }

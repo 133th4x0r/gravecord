@@ -6,6 +6,7 @@
 //! and 33292); the sizes of the tag and of `OP` are the ones in `design/dom/channel/forum-fixture-posted-darker-cozy.json`
 //! and `pt-activity-feed-collapsed-darker-cozy.json`.
 
+use dc_state::local_time::ToLocal as _;
 use super::sticker_popout::{shell, small_button, text};
 use super::tooltip::{Body, Side, Tip};
 use super::{Root, color, icon};
@@ -202,10 +203,7 @@ pub(super) fn established(guild: Id) -> String {
         .map(|date| {
             dc_intl::t!(
                 "zb2Q56",
-                createdAtDate = date
-                    .with_timezone(&chrono::Local)
-                    .format("%b %Y")
-                    .to_string()
+                createdAtDate = super::timestamps::date_words(date.to_local().date_naive(), "yMMM")
             )
         })
         .unwrap_or_default()
@@ -425,19 +423,21 @@ impl Root {
             author.system,
             is_crosspost(referenced),
             app_tag(author.bot, author.flags | author.public_flags, false),
-        )
-        .filter(|kind| {
-            !(matches!(kind, AppTag::App { .. })
-                && super::plugin_hooks::more_user_tags_hides_bot_tag())
-        })
-        .map(|kind| {
-            // `.repliedMessage_2i8Bfm .botTag_2i8Bfm { top: 0 }`.
-            div()
-                .flex_none()
-                .mt(px(-1.6))
-                .child(self.app_tag_chip(kind, format!("reply-{row}"), cx.as_deref_mut()))
-                .into_any_element()
-        });
+        );
+        // Not in the pinned client: EditUsers' tag (`plugin_hooks/edit_users.rs`).
+        let app = super::plugin_hooks::edit_users::message_tag(author.id, app)
+            .filter(|kind| {
+                !(matches!(kind, AppTag::App { .. })
+                    && super::plugin_hooks::more_user_tags_hides_bot_tag())
+            })
+            .map(|kind| {
+                // `.repliedMessage_2i8Bfm .botTag_2i8Bfm { top: 0 }`.
+                div()
+                    .flex_none()
+                    .mt(px(-1.6))
+                    .child(self.app_tag_chip(kind, format!("reply-{row}"), cx.as_deref_mut()))
+                    .into_any_element()
+            });
         let server = self
             .author_tag_button(author, format!("reply-tag-{row}"), 12., cx)
             .map(|chip| {
@@ -532,6 +532,8 @@ impl Root {
             is_crosspost(message),
             app_tag(author.bot, author.flags | author.public_flags, forum_owner),
         );
+        // Not in the pinned client: EditUsers' tag (`plugin_hooks/edit_users.rs`).
+        let kind = super::plugin_hooks::edit_users::message_tag(author.id, kind);
         if let Some(kind) = kind
             && !(matches!(kind, AppTag::App { .. })
                 && super::plugin_hooks::more_user_tags_hides_bot_tag())
@@ -765,7 +767,7 @@ impl Root {
                         AppTag::Server => dc_intl::tr("SERVER"),
                         AppTag::App { .. } => {
                             if super::plugin_hooks::more_user_tags_replaces_app() {
-                                "BOT"
+                                dc_intl::tr("BOT")
                             } else {
                                 dc_intl::tr("APP")
                             }
@@ -842,7 +844,7 @@ impl Root {
                         AppTag::Server => dc_intl::tr("SERVER"),
                         AppTag::App { .. } => {
                             if super::plugin_hooks::more_user_tags_replaces_app() {
-                                "BOT"
+                                dc_intl::tr("BOT")
                             } else {
                                 dc_intl::tr("APP")
                             }

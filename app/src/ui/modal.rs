@@ -930,9 +930,13 @@ impl Root {
                                     .truncate()
                                     .line_height(px(22.))
                                     .font_weight(FontWeight(500.))
-                                    // The name keeps its role colour, as in the chat.
+                                    // The name keeps its role colour or gradient, as in the chat.
                                     .text_color(self.guild_author_color(message.author.id, "--text-strong"))
-                                    .child(message.author.display_name().to_owned()),
+                                    .child(self.message_name_in(
+                                        self.guild,
+                                        format!("modal-name-{}", message.id),
+                                        &message.author,
+                                    )),
                             )
                             .child(
                                 div()
@@ -940,7 +944,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))
-                                    .child(header_time(message.local_time(), chrono::Local::now())),
+                                    .child(header_time(message.local_time(), dc_state::local_time::local_now())),
                             ),
                     )
                     .child(self.content(message)),

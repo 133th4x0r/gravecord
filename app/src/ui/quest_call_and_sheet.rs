@@ -234,7 +234,7 @@ impl Root {
                                                         task_description.clone(),
                                                     )),
                                             )
-                                            .child(SharedString::from(format!("{percent}%"))),
+                                            .child(SharedString::from(dc_intl::percent(f64::from(*percent)))),
                                     )
                                     .child(
                                         div()

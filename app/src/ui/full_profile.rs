@@ -6,6 +6,7 @@
 //! Activity cards follow module 506326: a played game shows its icon, name, the time since (`aJ` over the entry's
 //! snowflake) and "New Player" on a first session; a listening session shows the track's art, title and artist.
 
+use dc_state::local_time::ToLocal as _;
 use super::friends::{RELATIONSHIP_FRIEND, RELATIONSHIP_INCOMING, RELATIONSHIP_OUTGOING};
 use super::profile_editor::save::{PersonalSection, WidgetData, parse_widgets};
 use super::profile_editor::widgets::widget_data_title;
@@ -303,13 +304,13 @@ fn profile_route(user: Id, guild: Option<Id>) -> String {
 pub(in crate::ui) fn profile_date(value: &str) -> Option<String> {
     let local = chrono::DateTime::parse_from_rfc3339(value)
         .ok()
-        .map(|date| date.with_timezone(&chrono::Local).date_naive())
+        .map(|date| date.to_local().date_naive())
         .or_else(|| {
             chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
                 .ok()
                 .map(|date| date.date())
         })?;
-    Some(local.format("%b %-d, %Y").to_string())
+    Some(super::timestamps::date_words(local, "yMMMd"))
 }
 
 fn encode_uri_segment(input: &str) -> String {
@@ -655,8 +656,10 @@ fn metadata_flag(value: &Value) -> bool {
 fn metadata_count(count: f64) -> String {
     if count < 1e6 {
         dc_intl::number(count)
-    } else {
+    } else if dc_intl::locale() == dc_intl::DEFAULT_LOCALE {
         format!("{:.1}M", count / 1e6)
+    } else {
+        dc_intl::compact_in(dc_intl::locale(), count, Some(1))
     }
 }
 
@@ -1073,7 +1076,7 @@ impl Root {
                         .text_size(px(16.))
                         .font_weight(FontWeight(500.))
                         .text_color(strong)
-                        .child("No Mutual Groups"),
+                        .child(dc_intl::tr("No Mutual Groups")),
                 )
                 .into_any_element();
         }
@@ -1329,7 +1332,7 @@ impl Root {
                 ..super::editor_style()
             };
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(dc_intl::t!("VBhOe2").to_owned());
+            editor.set_placeholder_key("VBhOe2");
             editor
         });
         let events = cx.subscribe(&note, |this, editor, event: &EditorEvent, cx| {
@@ -3365,7 +3368,7 @@ impl Root {
             .unwrap_or_else(|| {
                 open_guild
                     .and_then(|guild| self.stores.members.get(guild, id))
-                    .and_then(|member| member.nick.as_deref())
+                    .and_then(|member| member.shown_nick())
                     .filter(|nick| !nick.is_empty())
                     .map_or_else(|| user.display_name().to_owned(), str::to_owned)
             });
@@ -3394,6 +3397,8 @@ impl Root {
             })
             .filter(|pronouns| !pronouns.is_empty())
             .map(str::to_owned);
+        // Not in the pinned client: EditUsers' pronouns (`plugin_hooks/edit_users.rs`).
+        let pronouns = crate::plugins::edit_users::pronouns(id).or(pronouns);
         let bio = body
             .and_then(|body| {
                 for_guild
@@ -4086,7 +4091,7 @@ impl Root {
                 this.child(tab_item(Tab::GitHub, "GitHub".to_owned()))
             })
             .when(tab_list.contains(&Tab::SongSpotlight), |this| {
-                this.child(tab_item(Tab::SongSpotlight, "Song Spotlight".to_owned()))
+                this.child(tab_item(Tab::SongSpotlight, dc_intl::tr("Song Spotlight").to_owned()))
             });
         // `sn`: the empty tab's heading (`heading-sm/medium` `text-strong`) over one line (`body-sm/normal`), centred,
         // at most 320px wide (`empty_7q_A1n`, `textContainer_7q_A1n`), in the panel scroller's 20px top padding

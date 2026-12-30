@@ -1082,7 +1082,7 @@ impl Root {
                                 .line_height(px(15.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(gpui::rgb(0xe4e4e6))
-                                .child(dc_intl::t("F+x38C").to_uppercase()),
+                                .child(dc_intl::uppercase(dc_intl::t("F+x38C"))),
                         ),
                 )
             })
@@ -1103,7 +1103,7 @@ impl Root {
                         } else {
                             gpui::black()
                         })
-                        .child(dc_intl::t("QEW81z").to_uppercase()),
+                        .child(dc_intl::uppercase(dc_intl::t("QEW81z"))),
                 )
             })
             .when_some(picture, |card, (picture, size)| {
@@ -1560,7 +1560,7 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("MbhGm7").into());
+            editor.set_placeholder_key("MbhGm7");
             editor
         });
         let events = cx.subscribe(&search, |this, _, event: &EditorEvent, cx| {

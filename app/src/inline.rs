@@ -2151,8 +2151,8 @@ thread_local! {
     static ACTIVE_PRESS: std::cell::Cell<Option<PressState>> = const { std::cell::Cell::new(None) };
     /// The link a middle press went down on: the element's press target and the piece.
     static AUX_PRESS: std::cell::Cell<Option<PressState>> = const { std::cell::Cell::new(None) };
-    /// Where the link under the pointer is drawn, in window coordinates, as the last pointer move found it.
-    static LINK_UNDER_POINTER: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
+    /// Where the last middle press on a link went down, until autoscroll has asked.
+    static LINK_PRESS: std::cell::Cell<Option<Point<Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -2171,18 +2171,16 @@ pub fn piece_took_click() -> bool {
     PIECE_CLICKED.get()
 }
 
-/// The content moved under the pointer (a wheel scroll, other rows): the link found by the last move is no longer
-/// known to be there.
-pub fn forget_link_under_pointer() {
-    LINK_UNDER_POINTER.set(None);
+/// The middle press at `position` is on a link, whose middle click opens it.
+pub fn middle_press_is_links(position: Point<Pixels>) {
+    LINK_PRESS.set(Some(position));
 }
 
-/// Whether a middle press at `position` lands on a link. Blink starts no middle-click autoscroll on a live link
-/// (`MouseEventManager`: `!hit.IsLiveLink()`): the press is the link's, whose `auxclick` opens it.
+/// Whether the middle press at `position` landed on a link; the link hears of it first. Blink starts no middle-click
+/// autoscroll on a live link (`MouseEventManager`: `!hit.IsLiveLink()`): the press is the link's, whose `auxclick`
+/// opens it.
 pub fn middle_press_on_link(position: Point<Pixels>) -> bool {
-    LINK_UNDER_POINTER
-        .get()
-        .is_some_and(|bounds| bounds.contains(&position))
+    LINK_PRESS.take() == Some(position)
 }
 
 /// Autoscroll took the middle press that is down on a link: its release opens nothing.
@@ -2539,35 +2537,6 @@ impl Inline {
             let line_height = self.line_height;
             let target = press_target(self.selectable.as_ref(), bounds);
             let is_link = move |piece: usize| links.get(piece).copied().unwrap_or(false);
-            let moved_laid = laid.clone();
-            let moved_hitbox = hitbox.clone();
-            let moved_link = is_link.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase != DispatchPhase::Bubble {
-                    return;
-                }
-                let over = moved_hitbox
-                    .is_hovered(window)
-                    .then(|| {
-                        moved_laid
-                            .borrow()
-                            .fragment_at(event.position - bounds.origin, line_height)
-                    })
-                    .flatten()
-                    .filter(|(piece, _, _)| moved_link(*piece))
-                    .map(|(_, _, rect)| Bounds::new(bounds.origin + rect.origin, rect.size));
-                match over {
-                    Some(rect) => LINK_UNDER_POINTER.set(Some(rect)),
-                    None => {
-                        if LINK_UNDER_POINTER
-                            .get()
-                            .is_some_and(|rect| !rect.contains(&event.position))
-                        {
-                            LINK_UNDER_POINTER.set(None);
-                        }
-                    }
-                }
-            });
             let down_laid = laid.clone();
             let down_hitbox = hitbox.clone();
             let down_link = is_link.clone();
@@ -2583,6 +2552,7 @@ impl Inline {
                         .map(|piece| PressState { target, piece });
                     if press.is_some() {
                         AUX_PRESS.set(press);
+                        middle_press_is_links(event.position);
                     }
                 }
             });

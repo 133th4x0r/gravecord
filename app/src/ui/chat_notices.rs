@@ -399,18 +399,12 @@ pub(super) fn channel_topic_alert(channel: Id) -> Alert {
 /// Formats module 181094's linked-lobby notice (`Ud5ryv`) before the clickable "Learn more" link.
 fn linked_lobby_notice_text(application_name: &str) -> String {
     let raw = dc_intl::t!("Ud5ryv", applicationName = application_name);
-    let stripped = raw
-        .split('•')
+    raw.split('•')
         .next()
         .unwrap_or(&raw)
         .replace("**", "")
         .trim()
-        .to_owned();
-    if stripped.is_empty() {
-        format!("This channel is linked to {application_name}")
-    } else {
-        stripped
-    }
+        .to_owned()
 }
 
 impl Content {
@@ -684,23 +678,23 @@ impl Root {
         });
         let (text, label, step) = match (thread.archived, post) {
             (true, true) => (
-                "This post has been closed and locked. Only moderators can reopen it.",
-                "Open",
+                dc_intl::tr("This post has been closed and locked. Only moderators can reopen it."),
+                dc_intl::tr("Open"),
                 ThreadStep::Open,
             ),
             (true, false) => (
-                "This thread has been closed and locked. Only moderators can reopen it.",
-                "Open",
+                dc_intl::tr("This thread has been closed and locked. Only moderators can reopen it."),
+                dc_intl::tr("Open"),
                 ThreadStep::Open,
             ),
             (false, true) => (
-                "This post has been locked. Only moderators can send messages.",
-                "Unlock",
+                dc_intl::tr("This post has been locked. Only moderators can send messages."),
+                dc_intl::t("zA9d1J"),
                 ThreadStep::Unlock,
             ),
             (false, false) => (
-                "This thread has been locked. Only moderators can send messages.",
-                "Unlock",
+                dc_intl::tr("This thread has been locked. Only moderators can send messages."),
+                dc_intl::t("zA9d1J"),
                 ThreadStep::Unlock,
             ),
         };
@@ -1129,7 +1123,7 @@ impl Root {
             style.line_height = 21.;
             let mut input = crate::editor::Editor::new(style, cx);
             input.set_keeps_text(true);
-            input.set_placeholder(dc_intl::t("PAM+JR").to_owned());
+            input.set_placeholder_key("PAM+JR");
             input
         });
         self.chat_extra.lockdown_other = Some(input);

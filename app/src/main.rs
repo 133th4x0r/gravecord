@@ -39,6 +39,9 @@ mod memory_pressure;
 mod mp4_info;
 mod net;
 mod notifications;
+mod other_accounts;
+#[cfg(windows)]
+mod own_threads;
 mod palette;
 mod parity;
 #[cfg(feature = "capture")]
@@ -230,20 +233,21 @@ fn append_log(dir: &Path, text: &str) {
 
 /// What the user is told when startup fails: the whole error chain, plainly.
 fn fatal_text(error: &anyhow::Error) -> String {
-    format!("gravecord could not start.\n\n{error:#}")
+    format!("{}\n\n{error:#}", dc_intl::tr("gravecord could not start."))
 }
 
 /// A fatal error returned from `main`: written to the active profile's `panic.log`, and shown in a message box
 /// unless this is a capture run, where it stays a logged error and a non-zero exit.
 fn report_fatal(error: &anyhow::Error) {
-    let text = fatal_text(error);
     tracing::error!(error = %format!("{error:#}"), "fatal startup error");
-    eprintln!("{text}");
+    eprintln!("{}", fatal_text(error));
     if let Some(dir) = storage::data_dir() {
         append_log(&dir, &format!("fatal startup error: {error:#}\n"));
     }
     if !storage::is_capture_run() {
-        native_message("gravecord", &text);
+        // Startup may have failed before it came to the language.
+        intl::speak();
+        native_message("gravecord", &fatal_text(error));
     }
 }
 
@@ -730,7 +734,11 @@ fn run() -> Result<()> {
     let (mut instance, instance_error) = match instance::claim() {
         Ok(instance::Launch::Forwarded) => return Ok(()),
         Ok(instance::Launch::Unresponsive) => {
-            native_message("gravecord", instance::NOT_RESPONDING);
+            intl::speak();
+            native_message(
+                "gravecord",
+                dc_intl::tr("gravecord is already running but is not responding. Wait a moment and start it again."),
+            );
             return Ok(());
         }
         Ok(instance::Launch::Primary(instance)) => (instance, None),
@@ -740,6 +748,7 @@ fn run() -> Result<()> {
     let restore_requests = instance
         .as_mut()
         .and_then(instance::Instance::take_requests);
+    ui::emoji_sets::load();
     // Start checking cached core font paths immediately so filesystem stat overlaps with startup and GPUI init.
     let font_read_task = std::thread::Builder::new()
         .name("fonts-read".to_owned())
@@ -878,6 +887,8 @@ fn run() -> Result<()> {
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
+            slow_turns::start();
+            let _start = gpui::turns::turn("start of the program", gpui::turns::Detail::None);
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // gpui's hide on typing is process-wide: it calls `SetCursor(NULL)` and every window of the process answers
@@ -986,6 +997,9 @@ fn run() -> Result<()> {
                     cx,
                 );
                 let bounds = window_bounds.get_bounds();
+                let step = |name| gpui::turns::step(name, gpui::turns::Detail::None);
+                let opening = step("main window opened");
+                let making = step("window made");
                 let window = cx
                     .open_window(
                         WindowOptions {
@@ -1014,22 +1028,30 @@ fn run() -> Result<()> {
                             ..Default::default()
                         },
                         move |window, cx| {
+                            drop(making);
                             #[cfg(windows)]
                             editor::install_ime_input(window);
                             notifications::observe_window(window);
                             start_trace::mark("window_created");
+                            let waiting = step("start cache waited for");
                             let cached = cache_task.and_then(|task| task.join().ok()).flatten();
+                            drop(waiting);
                             start_trace::mark("cache_joined");
+                            let building = step("main view built");
                             let shell = cx.new(|cx| {
                                 shell::Shell::new(handle, start, cached, session, window, cx)
                             });
+                            drop(building);
                             // Ensure core fonts are registered before GPUI's initial paint runs.
+                            let waiting = step("fonts waited for");
                             join_fonts(&main_fonts);
+                            drop(waiting);
                             start_trace::mark("fonts_added");
                             shell
                         },
                     )
                     .expect("the window must open");
+                drop(opening);
                 {
                     let main_window = window.window_id();
                     cx.on_window_closed(move |cx, closed| {
@@ -1096,7 +1118,6 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 let shell = window.entity(cx).expect("the shell exists");
-                slow_turns::start();
                 // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
                 #[cfg(windows)]
                 ui::render_health::start(window.into(), cx);

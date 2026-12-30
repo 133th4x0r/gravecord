@@ -47,6 +47,10 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
+pub(super) fn is_open() -> bool {
+    CACHE.with_borrow(|cache| cache.dialog.is_some())
+}
+
 fn read_solid(state: &State) -> Option<bool> {
     if !state.is_on(ID) {
         return None;
@@ -181,7 +185,7 @@ impl Root {
             e.set_keeps_text(true);
             e.set_single_line(true);
             e.set_text(&existing_url);
-            e.set_placeholder("Local file path or HTTPS image URL...".to_owned());
+            e.set_placeholder(dc_intl::tr("Local file path or HTTPS image URL...").to_owned());
             e
         });
         let sub = cx.subscribe(&url_ed, |this, _, event: &EditorEvent, cx| {
@@ -224,7 +228,7 @@ impl Root {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Select Folder Icon".into()),
+                prompt: Some(dc_intl::tr("Select Folder Icon").into()),
             },
             IMAGE_FILTERS,
             cx,
@@ -261,8 +265,8 @@ impl Root {
             let folder_id = dlg.folder_id;
             let card = plugin_modal::shell("custom-folder-icon-modal", 420.)
                 .child(plugin_modal::header(
-                    "Set a New Icon.",
-                    Some("Pick a local PNG/GIF/WebP or enter an image URL.".to_owned()),
+                    dc_intl::tr("Set a New Icon."),
+                    Some(dc_intl::tr("Pick a local PNG/GIF/WebP or enter an image URL.").to_owned()),
                     cx.listener(|_, _, _, cx| {
                         close_modal();
                         cx.notify();
@@ -292,7 +296,7 @@ impl Root {
                                         .child(url_ed),
                                 )
                                 .child(
-                                    super::action_chip("cfi-browse", "Browse", false, false)
+                                    super::action_chip("cfi-browse", dc_intl::tr("Browse"), false, false)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.pick_custom_folder_icon_file(cx);
                                         })),
@@ -307,7 +311,7 @@ impl Root {
                                     div()
                                         .text_size(px(13.))
                                         .text_color(color("--text-default"))
-                                        .child(format!("Icon Size: {size_pct}%")),
+                                        .child(dc_intl::msg!("plugin.custom-folder-icons.icon-size", percent = size_pct)),
                                 )
                                 .child(
                                     div()
@@ -350,7 +354,7 @@ impl Root {
                 .child(plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "cfi-clear",
-                        "Remove Icon",
+                        dc_intl::tr("Remove Icon"),
                         cx.listener(move |_, _, _, cx| {
                             CACHE.with(|cell| {
                                 let mut st = cell.borrow_mut();
@@ -364,7 +368,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "cfi-save",
-                        "Save",
+                        dc_intl::tr("Save"),
                         cx.listener(|this, _, _, cx| {
                             this.save_custom_folder_icon_modal(cx);
                         }),

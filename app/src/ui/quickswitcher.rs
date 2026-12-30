@@ -901,7 +901,7 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
     {
         let matched = crate::ui::plugin_hooks::friend_tags::query_user_ids(tag_q);
         let mut out = vec![SwitcherRow::Header(
-            crate::ui::plugin_hooks::friend_tags::HEADER_LABEL.to_owned(),
+            dc_intl::tr(crate::ui::plugin_hooks::friend_tags::HEADER_LABEL).to_owned(),
         )];
         for uid in matched {
             if let Some(user) = ctx.stores.users.get(&uid) {
@@ -1326,7 +1326,7 @@ pub(super) fn rotated_svg(
 
 /// Mention badge (`320264:x`, `.wrapper_t2U4kv` in `10071.css`):
 /// `padding: 3px 6px`, `rounded(px(3.))`, `12px/12px` weight `500`, `--white` on `--background-feedback-notification`.
-fn mention_badge(count: u64) -> gpui::Div {
+pub(super) fn mention_badge(count: u64) -> gpui::Div {
     let label = if count < 1000 {
         count.to_string()
     } else {

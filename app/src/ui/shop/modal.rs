@@ -214,7 +214,7 @@ impl Root {
             .shop_product(sku)
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Collectible Item".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Collectible Item").to_owned());
         let card = div()
             .id("wishlist-nux-modal")
             .occlude()
@@ -1560,7 +1560,7 @@ impl Root {
                     })),
             );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let chat_time = crate::ui::timestamps::header_time(now, now);
         let chat = chat_shown.then(|| {
             div()
@@ -2001,14 +2001,14 @@ impl Root {
             .py(px(8.))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
-            .child(member("Mallow", "--role-sky-blue"))
-            .child(group("Admins - 3"))
-            .child(member("Phibi", "--role-magenta"))
+            .child(member(dc_intl::tr("Mallow"), "--role-sky-blue"))
+            .child(group(dc_intl::tr("Admins - 3")))
+            .child(member(dc_intl::tr("Phibi"), "--role-magenta"))
             .child(own)
-            .child(member("Locke", "--role-magenta"))
-            .child(group("Online - 12"))
-            .child(member("Boom", "--role-light-green"))
-            .child(member("Cherry", "--role-light-green"))
+            .child(member(dc_intl::tr("Locke"), "--role-magenta"))
+            .child(group(dc_intl::tr("Online - 12")))
+            .child(member(dc_intl::tr("Boom"), "--role-light-green"))
+            .child(member(dc_intl::tr("Cherry"), "--role-light-green"))
     }
 
     /// Single `260px`-wide `large` nameplate row centered inside `.leftPreviewSlot` (module 844821 `eo`), preventing
@@ -2042,7 +2042,7 @@ impl Root {
         let display_name = current
             .as_ref()
             .map(|u| u.display_name().to_owned())
-            .unwrap_or_else(|| "Wumpus".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Wumpus").to_owned());
         let avatar = current
             .as_ref()
             .and_then(|u| self.shop_avatar_art(u, 40., 80, false, cx))
@@ -2147,7 +2147,7 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(icon("checkbox_check", 16., "--white"))
-                        .child(text(14., 18., 500., "--text-overlay-light").child(*perk))
+                        .child(text(14., 18., 500., "--text-overlay-light").child(dc_intl::tr(perk)))
                 }),
             ))
     }
@@ -2393,7 +2393,7 @@ impl Root {
                     .children(notice)
                     .child(item)
                     .child(method)
-                    .child(text(12., 16., 400., "--text-muted").child(data::ORB_LEGAL)),
+                    .child(text(12., 16., 400., "--text-muted").child(data::orb_legal())),
             )
             .child(
                 div()
