@@ -213,9 +213,9 @@ impl Root {
                             .text_size(px(10.))
                             .text_color(rgba(0xffffffaa))
                             .child(if is_personal {
-                                "Personal theme"
+                                dc_intl::tr("Personal theme")
                             } else {
-                                "Server custom theme"
+                                dc_intl::tr("Server custom theme")
                             }),
                     ),
             );

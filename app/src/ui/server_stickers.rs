@@ -1000,7 +1000,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-subtle"))
-                                    .child("You can add a description, sometimes called alt-text, to your stickers so they’re accessible to even more people, including those who are blind or visually impaired. Good descriptions are concise, but present what’s in your sticker with as much detail as possible."),
+                                    .child(dc_intl::t("S6jlDj")),
                             ),
                     )
                     .children(dialog.error.as_ref().map(|error| {
@@ -1308,7 +1308,7 @@ impl Root {
                 marker.into_any_element()
             } else {
                 let body = if disabled {
-                    Body::Text(format!("{} is disabled", dc_intl::tr(TITLES[tier])).into())
+                    Body::Text(dc_intl::msg!("server.disabled", name = dc_intl::tr(TITLES[tier])).into())
                 } else {
                     Body::Rich(
                         dc_intl::tr(TITLES[tier]).into(),

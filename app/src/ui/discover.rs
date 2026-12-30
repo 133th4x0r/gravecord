@@ -927,7 +927,7 @@ impl Root {
                             .top(px(-4.))
                             .max_w(px(740.))
                             .font_family(super::nitro::NITRO_FONT)
-                            .child(title.to_uppercase()),
+                            .child(dc_intl::uppercase(title)),
                     )
                     .child(
                         text(16., 20., 500., "--text-muted")

@@ -126,7 +126,7 @@ impl Root {
                         .account
                         .email
                         .clone()
-                        .unwrap_or_else(|| "your email".to_owned());
+                        .unwrap_or_else(|| dc_intl::tr("your email").to_owned());
                     self.verify_email_modal = Some(VerifyEmailModal {
                         email: email.clone(),
                         password: String::new(),

@@ -152,7 +152,7 @@ pub(super) fn supplemental_route(channels: &[Id]) -> String {
 pub(super) fn age_label(now_ms: u64, then_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(then_ms) / 1000;
     match seconds {
-        0..60 => "1m ago".to_owned(),
+        0..60 => dc_intl::msg!("N9M4N1", count = 1),
         60..3600 => dc_intl::msg!("N9M4N1", count = seconds / 60),
         3600..86400 => dc_intl::msg!("p0KedC", count = seconds / 3600),
         86400..2_592_000 => dc_intl::msg!("gjK5av", count = seconds / 86400),

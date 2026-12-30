@@ -1299,7 +1299,7 @@ impl Root {
         );
         let spec = modal::Spec {
             id: "mle-logs",
-            title: "Message Logger".into(),
+            title: dc_intl::tr("Message Logger").into(),
             subtitle: None,
             body: Some(body),
             buttons: vec![
@@ -2017,7 +2017,7 @@ impl Root {
         if !on() || self.mle_target(target).is_none() {
             return items;
         }
-        let mut row = Row::new(Act::PluginMessageLogger, "Message Logger");
+        let mut row = Row::new(Act::PluginMessageLogger, dc_intl::tr("Message Logger"));
         row.caret = true;
         if !items.is_empty() {
             items.push(Entry::Separator);

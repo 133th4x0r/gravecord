@@ -63,7 +63,7 @@ impl Root {
                 ));
                 if self.channel.is_some() {
                     items.push(Entry::Row(
-                        Row::new(Act::PluginLastActiveUser, "User's Last Message")
+                        Row::new(Act::PluginLastActiveUser, dc_intl::tr("User's Last Message"))
                             .icon("plugin_history"),
                     ));
                 }
@@ -71,7 +71,7 @@ impl Root {
             Target::User { .. } | Target::OverlayUser { .. } if self.channel.is_some() => {
                 items.push(Entry::Separator);
                 items.push(Entry::Row(
-                    Row::new(Act::PluginLastActiveUser, "User's Last Message")
+                    Row::new(Act::PluginLastActiveUser, dc_intl::tr("User's Last Message"))
                         .icon("plugin_history"),
                 ));
             }

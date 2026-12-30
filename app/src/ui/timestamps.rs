@@ -360,6 +360,21 @@ pub(crate) fn near_day(days: i64, hour: u32, time: &str) -> Option<String> {
     )
 }
 
+/// The heads of a month's columns, Sunday first: the shortest weekday names in capitals.
+pub(crate) fn weekday_heads() -> [String; 7] {
+    const ENGLISH: [&str; 7] = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+    if dc_intl::locale() == dc_intl::DEFAULT_LOCALE {
+        return ENGLISH.map(str::to_owned);
+    }
+    // The first week of 2023 starts on a Sunday.
+    std::array::from_fn(|day| {
+        NaiveDate::from_ymd_opt(2023, 1, 1 + day as u32).map_or_else(
+            || ENGLISH[day].to_owned(),
+            |date| dc_intl::uppercase(&date_words(date, "EEEEEE")),
+        )
+    })
+}
+
 /// en-US's pattern for a skeleton of [`date_words`].
 fn english_pattern(skeleton: &str) -> &'static str {
     match skeleton {
@@ -376,7 +391,7 @@ fn english_pattern(skeleton: &str) -> &'static str {
         "MMMM" => "%B",
         "MMMEd" => "%a, %b %-d",
         "yMMMEd" => "%a, %b %-d, %Y",
-        "EEE" => "%a",
+        "EEE" | "EEEEEE" => "%a",
         "EEEE" => "%A",
         _ => "%-m/%-d/%Y",
     }

@@ -293,7 +293,7 @@ impl Root {
                         .map(ToOwned::to_owned)
                         .unwrap_or_else(|| {
                             if username.is_empty() {
-                                format!("User {uid}")
+                                dc_intl::msg!("cards.user", id = uid)
                             } else {
                                 username.clone()
                             }
@@ -337,7 +337,7 @@ impl Root {
                         c.status == RecipientTrialStatus::Eligible,
                     )
                 })
-                .unwrap_or_else(|| (format!("User {uid}"), None, true));
+                .unwrap_or_else(|| (dc_intl::msg!("cards.user", id = uid), None, true));
             modal.results.push(TrialShareResult {
                 user_id: uid,
                 display_name,

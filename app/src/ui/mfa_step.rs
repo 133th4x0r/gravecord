@@ -503,7 +503,7 @@ impl Root {
                     .into_any_element(),
             ),
             (Slide::BackupWarning, _) => Some(backup_warning(step.countdown)),
-            (Slide::Unsupported, _) => Some(paragraph(UNSUPPORTED.into()).into_any_element()),
+            (Slide::Unsupported, _) => Some(paragraph(dc_intl::tr(UNSUPPORTED).into()).into_any_element()),
             (_, Some(typed)) => Some(
                 div()
                     .flex()

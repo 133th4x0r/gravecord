@@ -2257,7 +2257,7 @@ pub(super) fn composer_items(menu: &ComposerMenu) -> Vec<Entry> {
     spelling.push(Row::new(Act::Spellcheck, dc_intl::tr("Spellcheck")).check(menu.enabled));
     // Not in the pinned client: EquiTweaks' `enableAutoCorrect`, right below Spellcheck.
     if let Some(on) = super::plugin_hooks::equi_tweaks::auto_correct_row() {
-        spelling.push(Row::new(Act::PluginAutoCorrect, "Enable Autocorrect").check(on));
+        spelling.push(Row::new(Act::PluginAutoCorrect, dc_intl::tr("Enable Autocorrect")).check(on));
     }
     if menu.enabled {
         spelling.push(Row::new(Act::SpellLanguages, dc_intl::tr("Languages")));
@@ -6017,9 +6017,9 @@ impl Root {
                         Row::new(
                             Act::PluginBlockSticker,
                             if blocked {
-                                "Unblock Sticker"
+                                dc_intl::tr("Unblock Sticker")
                             } else {
-                                "Block Sticker"
+                                dc_intl::tr("Block Sticker")
                             },
                         )
                         .icon(if blocked {
@@ -6187,7 +6187,7 @@ impl Root {
                             pos,
                             Entry::Row(Row::new(
                                 Act::PluginDuplicateCategory,
-                                "Duplicate Category",
+                                dc_intl::tr("Duplicate Category"),
                             )),
                         );
                     }
@@ -6396,7 +6396,7 @@ impl Root {
                                 crate::plugins::replace_google_search::SearchMenuMode::Submenu(
                                     _,
                                 ) => {
-                                    *row = Row::new(Act::PluginReplaceGoogleSearch, "Search Text")
+                                    *row = Row::new(Act::PluginReplaceGoogleSearch, dc_intl::tr("Search Text"))
                                         .icon("search")
                                         .caret();
                                 }
@@ -6713,7 +6713,7 @@ impl Root {
                 }
                 if super::plugin_hooks::custom_user_colors::is_enabled() {
                     items.push(Entry::Separator);
-                    items.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                    items.push(Entry::Row(Row::new(Act::PluginSetCustomColor, dc_intl::tr("Set Color"))));
                 }
                 if super::plugin_hooks::silence_users::is_enabled()
                     && let Some(uid) = self.dm_user(channel)
@@ -6728,9 +6728,9 @@ impl Root {
                         Row::new(
                             Act::PluginSilenceUser,
                             if silenced {
-                                "Unsilence User"
+                                dc_intl::tr("Unsilence User")
                             } else {
-                                "Silence User"
+                                dc_intl::tr("Silence User")
                             },
                         )
                         .check(silenced),
@@ -6739,7 +6739,7 @@ impl Root {
                 if super::plugin_hooks::timezones::on() {
                     items.push(Entry::Row(Row::new(
                         Act::PluginSetTimezone,
-                        "Set Local Timezone",
+                        dc_intl::tr("Set Local Timezone"),
                     )));
                 }
                 items
@@ -6948,7 +6948,7 @@ impl Root {
                 if show_color || show_silence {
                     rows.push(Entry::Separator);
                     if show_color {
-                        rows.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
+                        rows.push(Entry::Row(Row::new(Act::PluginSetCustomColor, dc_intl::tr("Set Color"))));
                     }
                     if show_silence {
                         let silenced = super::plugin_hooks::silence_users::is_silenced(user);
@@ -6956,9 +6956,9 @@ impl Root {
                             Row::new(
                                 Act::PluginSilenceUser,
                                 if silenced {
-                                    "Unsilence User"
+                                    dc_intl::tr("Unsilence User")
                                 } else {
-                                    "Silence User"
+                                    dc_intl::tr("Silence User")
                                 },
                             )
                             .check(silenced),
@@ -6967,7 +6967,7 @@ impl Root {
                     if super::plugin_hooks::timezones::on() {
                         rows.push(Entry::Row(Row::new(
                             Act::PluginSetTimezone,
-                            "Set Local Timezone",
+                            dc_intl::tr("Set Local Timezone"),
                         )));
                     }
                 }
@@ -7912,7 +7912,7 @@ impl Root {
                     && let Some(text) = super::plugin_hooks::emoji_markdown(&item)
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.put_app_toast("Success! Copied emoji markdown.".to_owned(), true, cx);
+                    self.put_app_toast(dc_intl::tr("Success! Copied emoji markdown.").to_owned(), true, cx);
                 }
             }
             (Act::PluginToggleWhitelistEmoji, Target::PickerEmoji) => {
@@ -8875,7 +8875,7 @@ impl Root {
                     .stores
                     .guild(guild)
                     .map(|g| g.name.clone())
-                    .unwrap_or_else(|| format!("Server {guild}"));
+                    .unwrap_or_else(|| dc_intl::msg!("boosts.server", id = guild));
                 let subtitle = if started {
                     dc_intl::t("fJwWVt").to_owned()
                 } else {
@@ -9871,7 +9871,7 @@ impl Root {
                     .into_iter()
                     .map(|t| SubRow {
                         label: if busy.as_deref() == Some(t.name.as_str()) {
-                            format!("Applying {}", t.name)
+                            dc_intl::msg!("menu.applying", name = t.name)
                         } else {
                             t.name
                         },
@@ -11539,7 +11539,7 @@ impl super::Root {
                     items.push(Entry::Separator);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSetExitSound,
-                        "Set as global exit sound",
+                        dc_intl::tr("Set as global exit sound"),
                     )));
                 }
             }
@@ -11555,12 +11555,12 @@ impl super::Root {
                     items.push(Entry::Separator);
                 }
                 if rdb {
-                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, dc_intl::tr("View Reviews"))));
                 }
                 if sc {
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
-                        "Open Sidebar Chat",
+                        dc_intl::tr("Open Sidebar Chat"),
                     )));
                     let existing_dm = self.dm_channel_for_user(user);
                     let open =
@@ -11585,12 +11585,12 @@ impl super::Root {
                     )));
                 }
                 if rdb_on {
-                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, dc_intl::tr("View Reviews"))));
                 }
                 if sc_on {
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
-                        "Open Sidebar Chat",
+                        dc_intl::tr("Open Sidebar Chat"),
                     )));
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
@@ -11609,21 +11609,21 @@ impl super::Root {
                 if dump_on {
                     items.push(Entry::Row(Row::new(
                         Act::PluginDumpGuildEmojis,
-                        "Download Emojis",
+                        dc_intl::tr("Download Emojis"),
                     )));
                     items.push(Entry::Row(Row::new(
                         Act::PluginDumpGuildStickers,
-                        "Download Stickers",
+                        dc_intl::tr("Download Stickers"),
                     )));
                 }
                 if wl_on {
                     items.push(Entry::Row(Row::new(
                         Act::PluginWhitelistGuildEmojis,
-                        "Whitelist Server Emojis",
+                        dc_intl::tr("Whitelist Server Emojis"),
                     )));
                 }
                 if rdb_on {
-                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, "View Reviews")));
+                    items.push(Entry::Row(Row::new(Act::PluginViewReviews, dc_intl::tr("View Reviews"))));
                 }
             }
             Target::PickerEmoji => {
@@ -11634,9 +11634,9 @@ impl super::Root {
                         super::plugin_hooks::whitelisted_emojis::entry_for_picker_item(item);
                     let label =
                         if super::plugin_hooks::whitelisted_emojis::is_whitelisted(&entry.id) {
-                            "Remove from Emoji Whitelist"
+                            dc_intl::tr("Remove from Emoji Whitelist")
                         } else {
-                            "Whitelist Emoji"
+                            dc_intl::tr("Whitelist Emoji")
                         };
                     items.push(Entry::Separator);
                     items.push(Entry::Row(Row::new(Act::PluginToggleWhitelistEmoji, label)));
@@ -11665,19 +11665,19 @@ impl super::Root {
                 if vcl {
                     items.push(Entry::Row(Row::new(
                         Act::PluginVoiceChannelLog,
-                        "View Voice Channel Logs",
+                        dc_intl::tr("View Voice Channel Logs"),
                     )));
                 }
                 if ct {
                     items.push(Entry::Row(Row::new(
                         Act::PluginBookmarkChannel,
-                        "Open in Tab",
+                        dc_intl::tr("Open in Tab"),
                     )));
                 }
                 if sc {
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
-                        "Open Sidebar Chat",
+                        dc_intl::tr("Open Sidebar Chat"),
                     )));
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
@@ -11691,7 +11691,7 @@ impl super::Root {
                     items.push(Entry::Separator);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
-                        "Open Sidebar Chat",
+                        dc_intl::tr("Open Sidebar Chat"),
                     )));
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
@@ -11713,7 +11713,7 @@ impl super::Root {
                     }
                     items.push(Entry::Row(Row::new(
                         Act::PluginFileUpload,
-                        "Re-Upload File",
+                        dc_intl::tr("Re-Upload File"),
                     )));
                 }
             }
@@ -11723,9 +11723,9 @@ impl super::Root {
                     && let Some((url, _)) = self.context.attachment_link.as_ref()
                 {
                     let label = if crate::plugins::favorite_anything::is_favorited(url) {
-                        "Unfavorite File"
+                        dc_intl::tr("Unfavorite File")
                     } else {
-                        "Favorite File"
+                        dc_intl::tr("Favorite File")
                     };
                     items.push(Entry::Separator);
                     added_sep = true;
@@ -11738,7 +11738,7 @@ impl super::Root {
                     }
                     items.push(Entry::Row(Row::new(
                         Act::PluginFileUpload,
-                        "Re-Upload File",
+                        dc_intl::tr("Re-Upload File"),
                     )));
                 }
             }

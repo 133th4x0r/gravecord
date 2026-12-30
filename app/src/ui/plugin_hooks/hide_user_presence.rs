@@ -93,7 +93,7 @@ impl Root {
             return "Your own presence stays visible".to_owned();
         }
         self.stores.users.get(&id).map_or_else(
-            || format!("User {id}"),
+            || dc_intl::msg!("cards.user", id = id),
             |u| {
                 if u.display_name() == u.username {
                     format!("@{}", u.username)

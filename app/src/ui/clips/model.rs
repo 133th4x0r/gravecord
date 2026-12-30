@@ -663,7 +663,7 @@ pub(super) fn title(meta: &ClipMetadata) -> String {
             )
         })
         .unwrap_or_default();
-    format!("Clip from {when}")
+    dc_intl::msg!("clips.from", when = when)
 }
 
 #[cfg(test)]

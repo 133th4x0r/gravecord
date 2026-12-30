@@ -478,7 +478,7 @@ impl Root {
                 self.profile_editor_too_big(size, cx)
             }
             // `maxFileSizeBytes: 8388608` (module 396787).
-            Purpose::GroupIcon => (size > 8_388_608).then(|| "The file is too large".to_owned()),
+            Purpose::GroupIcon => (size > 8_388_608).then(|| dc_intl::tr("The file is too large").to_owned()),
             _ => None,
         }
     }

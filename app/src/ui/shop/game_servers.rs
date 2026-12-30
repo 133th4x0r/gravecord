@@ -65,7 +65,7 @@ impl GameServerStatus {
                 2 => Self::Offline,
                 3 => Self::Sleeping,
                 4 => Self::Starting,
-                other => Self::Unknown(format!("Status {other}")),
+                other => Self::Unknown(dc_intl::msg!("servers.status", code = other)),
             };
         }
         let raw = value.as_str().unwrap_or_default().trim();
@@ -404,7 +404,7 @@ pub(super) fn parse_my_servers(body: &Value) -> Vec<UserGameServer> {
             let name = non_empty_str(&entry["name"])
                 .map(str::to_owned)
                 .or_else(|| game_name.clone())
-                .unwrap_or_else(|| "Game Server".to_owned());
+                .unwrap_or_else(|| dc_intl::tr("Game Server").to_owned());
             let status = GameServerStatus::parse(
                 entry
                     .get("status")
@@ -507,12 +507,12 @@ impl Root {
             if body["ok"] == true {
                 self.shop_forget("shop:gameservers:mine");
                 self.shop_request("shop:gameservers:mine", MY_SERVERS_ROUTE.to_owned());
-                self.show_success_toast("Waking up server...".to_owned(), cx);
+                self.show_success_toast(dc_intl::tr("Waking up server...").to_owned(), cx);
             } else {
                 let msg = body["body"]["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Unable to wake game server.")
+                    .unwrap_or(dc_intl::tr("Unable to wake game server."))
                     .to_owned();
                 self.put_app_toast(msg, false, cx);
             }
@@ -740,10 +740,10 @@ impl Root {
                     .and_then(|url| self.shop_img_box(url, 320., 160.));
                 let plans_count = game.plans.len();
                 let price_line = match (&game.starting_price, plans_count) {
-                    (Some(price), n) if n > 1 => format!("From {price} | {n} plans"),
-                    (Some(price), _) => format!("From {price}"),
-                    (None, n) if n > 0 => format!("{n} plan(s) available"),
-                    (None, _) => "Dedicated hosted server plans".to_owned(),
+                    (Some(price), n) if n > 1 => dc_intl::msg!("servers.price-plans", price = price, count = n),
+                    (Some(price), _) => dc_intl::msg!("servers.price", price = price),
+                    (None, n) if n > 0 => dc_intl::msg!("servers.plans", count = n),
+                    (None, _) => dc_intl::tr("Dedicated hosted server plans").to_owned(),
                 };
                 div()
                     .id(SharedString::from(format!("gs-card-{game_id}")))
@@ -840,9 +840,9 @@ impl Root {
                 .items_center()
                 .gap(px(10.))
                 .child(text(16., 20., 600., "--text-strong").child(if state_loaded {
-                    "No Game Servers available right now."
+                    dc_intl::tr("No Game Servers available right now.")
                 } else {
-                    "Loading Game Servers..."
+                    dc_intl::tr("Loading Game Servers...")
                 }))
                 .when(state_loaded, |box_| {
                     box_.child(
@@ -901,7 +901,7 @@ impl Root {
                                             .child(beta_badge()),
                                     )
                                     .child(text(14., 20., 400., "--text-muted").child(
-                                        "Spin up dedicated game servers hosted in Discord.",
+                                        dc_intl::tr("Spin up dedicated game servers hosted in Discord."),
                                     )),
                             )
                             .child(
@@ -962,7 +962,7 @@ impl Root {
                     .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .child(
                         text(14., 20., 400., "--text-muted")
-                            .child("Plan details are unavailable right now."),
+                            .child(dc_intl::tr("Plan details are unavailable right now.")),
                     )
                     .into_any_element(),
             ]

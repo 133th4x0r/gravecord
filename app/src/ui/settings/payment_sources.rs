@@ -382,7 +382,7 @@ fn indicator(text: &str, background: &'static str) -> AnyElement {
         .text_size(px(12.))
         .line_height(px(14.))
         .font_weight(FontWeight(600.))
-        .child(div().min_w_0().truncate().child(text.to_uppercase()))
+        .child(div().min_w_0().truncate().child(dc_intl::uppercase(text)))
         .into_any_element()
 }
 
@@ -601,7 +601,7 @@ impl Root {
                                         "/billing/payment-sources/create",
                                     );
                                     this.put_app_toast(
-                                        "Complete payment method setup in your browser, then refresh.".to_owned(),
+                                        dc_intl::tr("Complete payment method setup in your browser, then refresh.").to_owned(),
                                         true,
                                         cx,
                                     );
@@ -1856,7 +1856,7 @@ impl crate::ui::Root {
                                         );
                                         this.add_payment_method_modal = None;
                                         this.put_app_toast(
-                                            "Complete payment method setup in your browser, then refresh.".to_owned(),
+                                            dc_intl::tr("Complete payment method setup in your browser, then refresh.").to_owned(),
                                             true,
                                             cx,
                                         );

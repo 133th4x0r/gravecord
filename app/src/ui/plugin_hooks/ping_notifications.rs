@@ -200,7 +200,7 @@ impl Root {
                     .filter(|s| !s.is_empty())
                     .or_else(|| Some(u.username.clone()))
             })
-            .unwrap_or_else(|| "Someone".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Someone").to_owned());
 
         let title = if let Some(guild) = guild {
             let ch_name = guild

@@ -42,7 +42,7 @@ fn classify_transfer_ownership_response(envelope: &Value) -> Result<(), (Option<
     let msg = inner["message"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Failed to transfer ownership.")
+        .unwrap_or(dc_intl::tr("Failed to transfer ownership."))
         .to_owned();
     Err((err_code, msg))
 }
@@ -205,7 +205,7 @@ impl Root {
                     let msg = inner["message"]
                         .as_str()
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("Failed to send verification code.");
+                        .unwrap_or(dc_intl::tr("Failed to send verification code."));
                     m.error = Some(msg.to_owned());
                 }
                 cx.notify();

@@ -302,26 +302,26 @@ fn captcha_notice(
     failed: bool,
     no_runtime: bool,
     in_browser: bool,
-) -> Option<(&'static str, &'static [(CaptchaAction, &'static str)])> {
+) -> Option<(&'static str, Vec<(CaptchaAction, &'static str)>)> {
     if in_browser {
         return Some((
-            "Finish the captcha in your browser, then come back.",
-            &[(CaptchaAction::Browser, "Open it again")],
+            dc_intl::tr("Finish the captcha in your browser, then come back."),
+            vec![(CaptchaAction::Browser, dc_intl::tr("Open it again"))],
         ));
     }
     if no_runtime {
         return Some((
-            "This system has no WebView2 Runtime to show the captcha.",
-            &[
-                (CaptchaAction::Browser, "Solve it in your browser"),
-                (CaptchaAction::GetRuntime, "Get WebView2"),
+            dc_intl::tr("This system has no WebView2 Runtime to show the captcha."),
+            vec![
+                (CaptchaAction::Browser, dc_intl::tr("Solve it in your browser")),
+                (CaptchaAction::GetRuntime, dc_intl::tr("Get WebView2")),
             ],
         ));
     }
     if failed {
         return Some((
-            "The captcha could not load here.",
-            &[(CaptchaAction::Browser, "Solve it in your browser")],
+            dc_intl::tr("The captcha could not load here."),
+            vec![(CaptchaAction::Browser, dc_intl::tr("Solve it in your browser"))],
         ));
     }
     None
@@ -518,11 +518,11 @@ impl LoginView {
             let mut errors = FormErrors::default();
             errors.fields.insert(
                 "login".to_owned(),
-                "Login or password is invalid.".to_owned(),
+                dc_intl::tr("Login or password is invalid.").to_owned(),
             );
             errors.fields.insert(
                 "password".to_owned(),
-                "Login or password is invalid.".to_owned(),
+                dc_intl::tr("Login or password is invalid.").to_owned(),
             );
             errors
         };
@@ -924,7 +924,7 @@ impl LoginView {
             RemoteEvent::Token(_) => self.qr.clone(),
             // The session starts over; the panel says why under its title until a phone scans the new code.
             RemoteEvent::CaptchaRefused => {
-                self.qr_notice = Some(QR_CAPTCHA_REFUSED);
+                self.qr_notice = Some(dc_intl::tr(QR_CAPTCHA_REFUSED));
                 self.qr.clone()
             }
         };
@@ -2699,7 +2699,7 @@ impl LoginView {
                             .children(header.map(|phone| {
                                 let text = match phone {
                                     Some(phone) => dc_intl::msg!("8r6h7+", phoneNumber = phone),
-                                    None => "Sending a message to your phone.".to_owned(),
+                                    None => dc_intl::tr("Sending a message to your phone.").to_owned(),
                                 };
                                 div()
                                     .mt(px(8.))
@@ -2968,7 +2968,7 @@ impl LoginView {
                         .justify_center()
                         .child(action(
                             "captcha-offer-browser",
-                            "Trouble? Solve it in your browser",
+                            dc_intl::tr("Trouble? Solve it in your browser"),
                             CaptchaAction::Browser,
                         )),
                 )
@@ -3044,7 +3044,7 @@ impl Render for LoginView {
                     "phone-verification",
                     "Verify your account",
                     div()
-                        .child("This account asks for a phone verification. Sign in with the QR code on the page's right side instead.")
+                        .child(dc_intl::tr("This account asks for a phone verification. Sign in with the QR code on the page's right side instead."))
                         .into_any_element(),
                     dc_intl::tr("Okay"),
                     cx,
@@ -3056,7 +3056,7 @@ impl Render for LoginView {
                     "suspended",
                     "Account Suspended",
                     div()
-                        .child("This account is suspended. Its standing page is on discord.com.")
+                        .child(dc_intl::tr("This account is suspended. Its standing page is on discord.com."))
                         .into_any_element(),
                     dc_intl::tr("Okay"),
                     cx,

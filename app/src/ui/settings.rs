@@ -961,14 +961,19 @@ impl Row {
     }
 
     /// A clickable row ends in its value and a chevron, 12px apart.
-    fn link(mut self, value_text: Option<String>) -> Self {
+    fn link(self, value_text: Option<String>) -> Self {
+        self.link_with(value_text.map(|text| value(text).into_any_element()))
+    }
+
+    /// [`Row::link`] with an element where the value goes.
+    fn link_with(mut self, shown: Option<AnyElement>) -> Self {
         self.clickable = true;
         self.trailing = Some(
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .children(value_text.map(value))
+                .children(shown)
                 .child(mask_icon(
                     "settings_chevron",
                     24.,
@@ -3268,8 +3273,8 @@ impl Root {
                         self.nested_header(panel.title(), cx)
                     } else if let Some(subpage) = nested_subpage {
                         self.nested_header_with_parent(
-                            subpage.parent_label(),
-                            subpage.title(),
+                            dc_intl::tr(subpage.parent_label()),
+                            dc_intl::tr(subpage.title()),
                             false,
                             cx,
                         )

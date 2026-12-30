@@ -1014,9 +1014,9 @@ impl Root {
                 st.bulk_demo_override = false;
             }
             let msg = if count == 1 {
-                "Banned 1 member.".to_owned()
+                dc_intl::tr("Banned 1 member.").to_owned()
             } else {
-                format!("Banned {count} members.")
+                dc_intl::msg!("server.banned", count = count)
             };
             self.show_success_toast(msg, cx);
             self.research_members(guild, cx);
@@ -1032,7 +1032,7 @@ impl Root {
         self.put_app_toast(
             report["body"]["message"]
                 .as_str()
-                .unwrap_or("Failed to ban selected members.")
+                .unwrap_or(dc_intl::tr("Failed to ban selected members."))
                 .to_owned(),
             false,
             cx,
@@ -2907,7 +2907,7 @@ impl Root {
         Some(super::modal::render(
             super::modal::Spec {
                 id: "server-prune-modal",
-                title: format!("Prune Members\u{2014}{name}").into(),
+                title: dc_intl::msg!("server.prune", name = name).into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![

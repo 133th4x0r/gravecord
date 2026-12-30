@@ -404,7 +404,7 @@ impl Root {
                 }
             }
             if sent_ok {
-                self.show_success_toast("Gift sent!".to_owned(), cx);
+                self.show_success_toast(dc_intl::tr("Gift sent!").to_owned(), cx);
             }
             cx.notify();
             return true;
@@ -764,7 +764,7 @@ impl Root {
                                                                                 "--text-muted",
                                                                             )
                                                                             .child(
-                                                                                "No friends found.",
+                                                                                dc_intl::tr("No friends found."),
                                                                             ),
                                                                         ),
                                                                 )
@@ -1087,7 +1087,7 @@ impl Root {
                                         this.open_dm_with(uid, cx);
                                         cx.notify();
                                     }))
-                                    .child(text(14., 18., 600., "--text-strong").child("View DM")),
+                                    .child(text(14., 18., 600., "--text-strong").child(dc_intl::tr("View DM"))),
                             )
                         })
                         .when(modal.show_next_cta, |footer| {

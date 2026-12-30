@@ -69,7 +69,7 @@ impl Root {
             .get(&uid)
             .or_else(|| self.stores.current_user.as_ref().filter(|u| u.id == uid));
         let Some(user) = user else {
-            return (format!("User {uid}"), None);
+            return (dc_intl::msg!("cards.user", id = uid), None);
         };
         let name = user
             .global_name

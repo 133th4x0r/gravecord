@@ -149,7 +149,7 @@ impl Root {
                             .child(secondary.clone()),
                     )
                     .child(
-                        super::action_chip("fake-profile-themes-copy", "Copy 3y3", true, false)
+                        super::action_chip("fake-profile-themes-copy", dc_intl::tr("Copy 3y3"), true, false)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let p = hex_to_u32(primary.read(cx).text()).unwrap_or(0x5865f2);
                                 let s = hex_to_u32(secondary.read(cx).text()).unwrap_or(0xeb459e);

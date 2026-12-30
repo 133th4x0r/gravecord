@@ -604,7 +604,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-muted"))
-                        .child(header.to_uppercase()),
+                        .child(dc_intl::uppercase(&header)),
                 )
                 .child(
                     div()

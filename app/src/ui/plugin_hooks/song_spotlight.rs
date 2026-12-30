@@ -601,7 +601,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-muted"))
-                                .child("Song Spotlight"),
+                                .child(dc_intl::tr("Song Spotlight")),
                         )
                         .when(owned, |d| {
                             d.child(
@@ -674,7 +674,7 @@ impl Root {
                     .text_size(px(12.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Song Spotlight"),
+                    .child(dc_intl::tr("Song Spotlight")),
             )
             .child(div().flex().items_center().gap(px(4.)).children(icons))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1481,7 +1481,7 @@ impl Root {
 
         let card = plugin_modal::shell("song-spotlight-modal", 560.)
             .child(plugin_modal::header(
-                "Song Spotlight",
+                dc_intl::tr("Song Spotlight"),
                 None,
                 cx.listener(|_, _, _, cx| {
                     SPOTLIGHT.with(|s| s.borrow_mut().manager.open = false);

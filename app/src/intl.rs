@@ -173,6 +173,8 @@ static PRELOAD: Mutex<Option<(&'static str, Load)>> = Mutex::new(None);
 /// cache: what is not there yet is left to `apply`.
 pub fn preload() {
     let code = startup_locale();
+    // The update splash opens before any view asks for the locale, and its texts are compiled in.
+    dc_intl::set_locale(code);
     if dc_intl::is_loaded(code) {
         return;
     }
@@ -435,6 +437,64 @@ mod tests {
         assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
     }
 
+    /// gravecord's own texts have a message too (`crates/dc-intl/data/own`). `tests/intl/later.txt` lists the files that
+    /// still hold some without one; it only gets shorter.
+    #[test]
+    fn every_own_text_has_a_message() {
+        let (sources, rules, catalog) = (sources(), rules(), scan::Catalog::read());
+        let tests = scan::test_files(&sources);
+        let later: std::collections::BTreeSet<&str> =
+            include_str!("../../tests/intl/later.txt").lines().filter(|line| !line.starts_with('#')).collect();
+        let mut open = std::collections::BTreeSet::new();
+        let mut found = Vec::new();
+        for (file, source) in sources.iter().filter(|(file, _)| !tests.contains(*file)) {
+            for text in scan::untranslated(file, source, &rules, &catalog) {
+                if text.kind != scan::Kind::Own {
+                    continue;
+                }
+                open.insert(file.as_str());
+                if !later.contains(file.as_str()) {
+                    found.push(format!("{file}:{} [{}] {:?}", text.literal.line, text.literal.place.name(), text.literal.text));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "give each a line in every file of crates/dc-intl/data/own and look it up with dc_intl::tr or dc_intl::t, or \
+             say in tests/intl/places.txt why nobody reads it: {found:#?}"
+        );
+        let done: Vec<&&str> = later.iter().filter(|file| !open.contains(**file)).collect();
+        assert!(done.is_empty(), "nothing is left in these, take them out of tests/intl/later.txt: {done:#?}");
+    }
+
+    /// An own message is looked up by its key, or by its English text where no official message reads the same.
+    #[test]
+    fn every_own_message_is_used() {
+        let sources = sources();
+        let own: serde_json::Map<String, serde_json::Value> = serde_json::from_str(dc_intl::en_us_json()[1]).unwrap();
+        let texts: std::collections::HashSet<String> =
+            sources.values().flat_map(|source| scan::literals(source)).map(|literal| literal.text).collect();
+        // A text drawn in parts stands in the source as its parts.
+        let in_parts = |key: &str| {
+            include_str!("../../crates/dc-intl/data/own/en-US.txt")
+                .lines()
+                .filter_map(|line| line.split_once(" = "))
+                .find(|(known, _)| *known == key)
+                .is_some_and(|(_, message)| {
+                    message.contains("</") && message.split(['<', '>']).step_by(2).all(|part| texts.contains(part))
+                })
+        };
+        let unused: Vec<&String> = own
+            .keys()
+            .filter(|key| {
+                let by_text = dc_intl::en_us_text(key)
+                    .is_some_and(|text| dc_intl::keys_of(text).any(|known| known == *key) && texts.contains(text));
+                !by_text && !texts.contains(*key) && !in_parts(key)
+            })
+            .collect();
+        assert!(unused.is_empty(), "nothing looks these up: {unused:#?}");
+    }
+
     /// `settings/pages.rs` holds en-US texts, so whatever draws a field of it looks the field up.
     #[test]
     fn the_fields_of_a_settings_page_are_looked_up_where_they_are_drawn() {
@@ -450,7 +510,7 @@ mod tests {
         };
         assert_eq!(body("slider_row").matches("label_text(").count(), 2);
         assert_eq!(body("slider_row").matches("label_text(dc_intl::tr(label))").count(), 2);
-        assert!(body("voice_accordion_subtitle").contains(".map(dc_intl::tr)"));
+        assert!(body("accordion_subtitle").contains(".map(dc_intl::tr)"));
     }
 
     /// A log line, a page's name or a setting's key is the same in every language.
@@ -484,6 +544,56 @@ mod tests {
         );
         assert_eq!(lines("view.rs", source), [2, 3]);
         assert_eq!(lines("wire.rs", source), [2, 3, 5]);
+    }
+
+    /// Capitals follow the language: `to_uppercase` makes "BIRLIKTE" of the Turkish "Birlikte", `dc_intl::uppercase`
+    /// "BİRLİKTE". A single letter (an avatar's initial) is a name's, not a text.
+    #[test]
+    fn a_text_is_drawn_in_the_capitals_of_the_language() {
+        let mut plain = Vec::new();
+        for (file, source) in sources() {
+            let lines: Vec<&str> = source.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                if !line.contains(".to_uppercase()") {
+                    continue;
+                }
+                let call = whole_chain(&lines[..=index]);
+                let shown = call.contains(".child(") || call.contains("dc_intl::");
+                let letter = call.contains(".next()") || call.contains(".take(1)");
+                if shown && !letter {
+                    plain.push(format!("{file}:{} {}", index + 1, line.trim()));
+                }
+            }
+        }
+        assert!(plain.is_empty(), "use dc_intl::uppercase: {plain:#?}");
+    }
+
+    /// The last of `lines` with the lines above it that its chain of calls began on.
+    fn whole_chain(lines: &[&str]) -> String {
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let Some((last, above)) = lines.split_last() else {
+            return String::new();
+        };
+        let mut chain = vec![last.trim()];
+        if last.trim_start().starts_with('.') {
+            for line in above.iter().rev().filter(|line| !line.trim().is_empty()) {
+                chain.push(line.trim());
+                if indent(line) < indent(last) || line.trim_start().starts_with("let ") {
+                    break;
+                }
+            }
+        }
+        chain.reverse();
+        chain.join(" ")
+    }
+
+    #[test]
+    fn a_chain_is_read_from_its_first_line() {
+        let label = ["let a = 1;", "let label = if new {", "    dc_intl::t(\"KEY\")", "}", ".to_lowercase();"];
+        assert_eq!(whole_chain(&label), "let label = if new { dc_intl::t(\"KEY\") } .to_lowercase();");
+        let letter = [".child(", "    name", "        .chars()", "        .next()", "        .to_lowercase()"];
+        assert_eq!(whole_chain(&letter), "name .chars() .next() .to_lowercase()");
+        assert_eq!(whole_chain(&["let a = 1;", "text.to_lowercase()"]), "text.to_lowercase()");
     }
 
     /// A literal given to `tr` or to a field's placeholder is a message's whole text, or the lookup finds nothing.

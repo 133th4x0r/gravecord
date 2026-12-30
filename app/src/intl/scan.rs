@@ -1028,7 +1028,9 @@ impl Rules {
         })
     }
 
+    /// The lists hold a piece of a sentence without the blanks and marks around it.
     fn allows(&self, file: &str, text: &str) -> bool {
+        let text = text.trim_matches(|c: char| c.is_whitespace() || c.is_control());
         let text = text.replace('\\', "\\\\").replace('\n', "\\n");
         self.allowed.contains(&text) || self.allowed_in.contains(&(file.to_owned(), text))
     }

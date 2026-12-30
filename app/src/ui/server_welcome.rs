@@ -681,7 +681,7 @@ impl Root {
             .text_color(color("--text-strong"))
             .flex()
             .gap(px(6.))
-            .child("Welcome to")
+            .child(dc_intl::tr("Welcome to"))
             .child(name.to_owned());
         if modal {
             return div()

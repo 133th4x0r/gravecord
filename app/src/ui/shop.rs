@@ -789,7 +789,7 @@ impl Root {
                 let msg = body["body"]["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Failed to claim item.")
+                    .unwrap_or(dc_intl::tr("Failed to claim item."))
                     .to_owned();
                 self.put_app_toast(msg, false, cx);
             }
@@ -2798,7 +2798,7 @@ impl Root {
                         )
                         .child(
                             text(14., 18., 400., "--text-default").child(
-                                "Complete Quests to earn Orbs, then spend them in the Shop.",
+                                dc_intl::tr("Complete Quests to earn Orbs, then spend them in the Shop."),
                             ),
                         )
                         .child(

@@ -235,7 +235,12 @@ fn mark_value(value: &mut Value) {
 
 fn marked() -> Result<String, String> {
     let mut catalog: serde_json::Map<String, Value> =
-        serde_json::from_str(dc_intl::en_us_json()).map_err(|error| error.to_string())?;
+        serde_json::Map::new();
+    for json in dc_intl::en_us_json() {
+        let part: serde_json::Map<String, Value> =
+            serde_json::from_str(json).map_err(|error| error.to_string())?;
+        catalog.extend(part);
+    }
     catalog.values_mut().for_each(mark_value);
     serde_json::to_string(&catalog).map_err(|error| error.to_string())
 }

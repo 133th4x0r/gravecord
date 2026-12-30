@@ -614,7 +614,7 @@ impl Root {
             .line_height(px(14.))
             .font_weight(FontWeight(700.))
             .text_color(color("--text-muted"))
-            .child(label.to_uppercase())
+            .child(dc_intl::uppercase(label))
             .into_any_element()
     }
 

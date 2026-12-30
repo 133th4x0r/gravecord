@@ -836,7 +836,7 @@ impl Root {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.retry_gateway_reconnect(cx);
                                     }))
-                                    .child("Retry now"),
+                                    .child(dc_intl::tr("Retry now")),
                             )
                     })),
             );

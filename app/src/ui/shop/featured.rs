@@ -1823,7 +1823,7 @@ pub(super) fn pill(label: &str) -> AnyElement {
         .bg(color("--white"))
         .flex()
         .items_center()
-        .child(text(12., 16., 600., "--black").child(label.to_uppercase()))
+        .child(text(12., 16., 600., "--black").child(dc_intl::uppercase(label)))
         .into_any_element()
 }
 

@@ -562,7 +562,7 @@ impl Root {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.conjure_actions = None;
-                    this.put_app_toast("Published project.".to_owned(), true, cx);
+                    this.put_app_toast(dc_intl::tr("Published project.").to_owned(), true, cx);
                 })),
             )
             .child(sep())

@@ -231,7 +231,7 @@ impl Root {
                         .text_size(px(20.))
                         .line_height(px(24.))
                         .font_weight(FontWeight(600.))
-                        .child(spectators(viewers.len()).to_uppercase()),
+                        .child(dc_intl::uppercase(&spectators(viewers.len()))),
                 )
                 .child(users)
                 .into_any_element(),

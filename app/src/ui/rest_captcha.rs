@@ -271,13 +271,13 @@ impl RestCaptchaState {
             (Source::Browser, CaptchaEvent::Expired) => {
                 self.browser = None;
                 self.retry_note =
-                    Some("Verification expired. Click \"Open it again\" to try again.".to_owned());
+                    Some(dc_intl::tr("Verification expired. Click \"Open it again\" to try again.").to_owned());
                 Outcome::Redraw
             }
             (Source::Browser, CaptchaEvent::Failed) => {
                 self.browser = None;
                 self.retry_note = Some(
-                    "Verification failed to load. Click \"Open it again\" to try again.".to_owned(),
+                    dc_intl::tr("Verification failed to load. Click \"Open it again\" to try again.").to_owned(),
                 );
                 Outcome::Redraw
             }
@@ -337,7 +337,7 @@ pub(super) fn first_nested_error_message(value: &Value) -> Option<String> {
 
 /// Returns the warning text when a previous CAPTCHA token was rejected.
 pub(super) fn invalid_retry_note(invalid_retry: bool) -> Option<String> {
-    invalid_retry.then(|| "Verification was not accepted. Please try again.".to_owned())
+    invalid_retry.then(|| dc_intl::tr("Verification was not accepted. Please try again.").to_owned())
 }
 
 /// Extracts the first human-readable message from an un-nested `oldFormErrors` flat body (`{"field": ["msg"]}`).
@@ -410,7 +410,7 @@ pub(super) fn extract_rest_error_message(wrapper: &Value, fallback: &str) -> Str
             .filter(|s| !s.is_empty())
             .collect();
         if !joined.is_empty() {
-            return format!("CAPTCHA verification failed: {}", joined.join(", "));
+            return dc_intl::msg!("captcha.failed", why = joined.join(", "));
         }
     }
     let status = wrapper["status"].as_u64().unwrap_or(0);
@@ -695,7 +695,7 @@ impl Root {
             }
             Err(error) => {
                 tracing::warn!("rest_captcha: loopback page could not start: {error}");
-                state.retry_note = Some(format!("Verification page could not start ({error})."));
+                state.retry_note = Some(dc_intl::msg!("captcha.page-failed", error = error));
             }
         }
         cx.notify();
@@ -832,8 +832,8 @@ impl Root {
                 } else {
                     "--text-default"
                 }))
-                .child(note.clone().unwrap_or_else(|| IN_BROWSER.to_owned()))
-                .child(browser_action("rest-captcha-open-browser", OPEN_AGAIN))
+                .child(note.clone().unwrap_or_else(|| dc_intl::tr(IN_BROWSER).to_owned()))
+                .child(browser_action("rest-captcha-open-browser", dc_intl::tr(OPEN_AGAIN)))
             });
         let panel = div()
             .id("rest-captcha-modal")
@@ -912,7 +912,7 @@ impl Root {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(browser_action("rest-captcha-offer-browser", OFFER_BROWSER)),
+                        .child(browser_action("rest-captcha-offer-browser", dc_intl::tr(OFFER_BROWSER))),
                 )
             })
             .child(

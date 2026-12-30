@@ -781,7 +781,7 @@ impl Root {
         } else if !has_perm {
             dc_intl::t("pgUTZC")
         } else if channel_full {
-            "Channel Full"
+            dc_intl::tr("Channel Full")
         } else if nsfw_blocked {
             "Age-Restricted"
         } else {

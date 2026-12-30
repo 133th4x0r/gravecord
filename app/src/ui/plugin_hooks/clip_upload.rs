@@ -547,7 +547,7 @@ impl Root {
                 .line_height(px(16.))
                 .font_weight(FontWeight(600.))
                 .text_color(color("--text-muted"))
-                .child(text.to_uppercase())
+                .child(dc_intl::uppercase(text))
         };
         let field_box = |child: AnyElement, tall: bool| {
             div()

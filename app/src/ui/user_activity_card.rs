@@ -103,7 +103,7 @@ pub(crate) fn render_stage_activity_delegate(
                 .text_size(px(11.))
                 .font_weight(FontWeight(700.))
                 .text_color(color("--text-muted"))
-                .child(stage_activity_header_subtitle().to_uppercase()),
+                .child(dc_intl::uppercase(stage_activity_header_subtitle())),
         )
         .child(
             div()

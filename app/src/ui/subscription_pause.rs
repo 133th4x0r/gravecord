@@ -105,7 +105,7 @@ impl Root {
         if ok {
             self.subscription_pause_modal = None;
             self.refresh_subscriptions();
-            self.show_success_toast("Subscription paused.".to_owned(), cx);
+            self.show_success_toast(dc_intl::tr("Subscription paused.").to_owned(), cx);
         } else {
             modal.has_error = true;
             modal.error = inner["message"]
@@ -517,7 +517,7 @@ impl Root {
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--white"))
                                     .child(if busy {
-                                        "Pausing..."
+                                        dc_intl::tr("Pausing...")
                                     } else {
                                         dc_intl::t("cY+Oob")
                                     })

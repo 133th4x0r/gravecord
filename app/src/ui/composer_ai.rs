@@ -139,7 +139,7 @@ impl Root {
                 dc_intl::msg!("Znl8Z8", targetLanguage = name),
                 format!("translate:{name}"),
             ),
-            Busy::Transform(name) => (format!("Applying {name}"), format!("transform:{name}")),
+            Busy::Transform(name) => (dc_intl::msg!("menu.applying", name = name), format!("transform:{name}")),
         };
         self.show_app_toast_owned(toast, cx);
         self.composer_ai.busy = Some(busy);

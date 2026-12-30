@@ -746,7 +746,7 @@ impl Root {
                             Box::new(|this, cx| {
                                 this.open_violation_appeal(
                                     "coppa-manual-review".to_owned(),
-                                    "minimum age requirement".to_owned(),
+                                    dc_intl::tr("minimum age requirement").to_owned(),
                                     "https://support.discord.com/hc/articles/18210965981847"
                                         .to_owned(),
                                     true,

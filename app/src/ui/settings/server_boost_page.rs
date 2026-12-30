@@ -413,18 +413,18 @@ impl Root {
                             .iter()
                             .find(|g| g.id == gid)
                             .map(|g| g.name.clone())
-                            .unwrap_or_else(|| format!("Server {gid}")),
-                        None => "Available Boost".to_owned(),
+                            .unwrap_or_else(|| dc_intl::msg!("boosts.server", id = gid)),
+                        None => dc_intl::tr("Available Boost").to_owned(),
                     };
                     let status = if canceled {
-                        "Pending cancellation".to_owned()
+                        dc_intl::tr("Pending cancellation").to_owned()
                     } else if let Some(cd) = cooldown_iso {
                         let date = super::billing::medium_date(cd).unwrap_or_else(|| cd.to_owned());
                         dc_intl::t!("YJlswH", date = date)
                     } else if guild_id.is_some() {
-                        "Active Boost".to_owned()
+                        dc_intl::tr("Active Boost").to_owned()
                     } else {
-                        "Ready to apply".to_owned()
+                        dc_intl::tr("Ready to apply").to_owned()
                     };
                     Some(BoostSlotRow {
                         slot_id,
@@ -464,7 +464,7 @@ impl Root {
                             "--text-strong",
                         )))
                         .child(at(66., 36.).child(text(
-                            "No Server Boost slots active on this account.",
+                            dc_intl::tr("No Server Boost slots active on this account."),
                             12.,
                             16.,
                             400.,
@@ -485,7 +485,7 @@ impl Root {
                                 .items_center()
                                 .justify_center()
                                 .child(text(
-                                    "Buy Boosts",
+                                    dc_intl::tr("Buy Boosts"),
                                     13.,
                                     18.,
                                     600.,

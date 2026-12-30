@@ -185,7 +185,7 @@ impl Root {
             return items;
         }
         crate::plugins::note(ID);
-        let row = Entry::Row(Row::new(Act::PluginViewRaw, "View Raw").icon("clips_copy"));
+        let row = Entry::Row(Row::new(Act::PluginViewRaw, dc_intl::tr("View Raw")).icon("clips_copy"));
         let at = items
             .iter()
             .rposition(|entry| matches!(entry, Entry::Separator))

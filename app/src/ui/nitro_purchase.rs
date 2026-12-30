@@ -2232,7 +2232,7 @@ impl Root {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .or_else(|| self.shop_product(&sku_id).map(|p| p.name.clone()))
-                        .unwrap_or_else(|| "Shop Item".to_owned());
+                        .unwrap_or_else(|| dc_intl::tr("Shop Item").to_owned());
                     let price = parse_price(sku_obj, &sku_id);
                     if tiles.len() < 5 {
                         tiles.push((sku_id, name, price));
@@ -2262,7 +2262,7 @@ impl Root {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .or_else(|| self.shop_product(&sku_id).map(|p| p.name.clone()))
-                        .unwrap_or_else(|| "Shop Item".to_owned());
+                        .unwrap_or_else(|| dc_intl::tr("Shop Item").to_owned());
                     let price = parse_price(inner, &sku_id);
                     if tiles.len() < 5 {
                         tiles.push((sku_id, name, price));
@@ -2360,7 +2360,7 @@ impl Root {
                             div()
                                 .text_size(px(12.))
                                 .text_color(color("--text-muted"))
-                                .child("Explore avatar decorations, profile effects, and bundles in the Shop."),
+                                .child(dc_intl::tr("Explore avatar decorations, profile effects, and bundles in the Shop.")),
                         )
                         .child(
                             div()
@@ -2372,7 +2372,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
-                                .child("Browse Shop Gifts"),
+                                .child(dc_intl::tr("Browse Shop Gifts")),
                         )
                         .into_any_element()
                 } else {
@@ -2931,7 +2931,7 @@ impl Root {
                                                         .px(px(8.))
                                                         .py(px(10.))
                                                         .child(Self::nitro_text(
-                                                            "No matching friends found.",
+                                                            dc_intl::tr("No matching friends found."),
                                                             13.,
                                                             18.,
                                                             400.,
@@ -3183,7 +3183,7 @@ impl Root {
                         }
                         cx.notify();
                     }))
-                    .child("Send to a Friend"),
+                    .child(dc_intl::tr("Send to a Friend")),
             )
             .child(
                 div()
@@ -3228,7 +3228,7 @@ impl Root {
                         }
                         cx.notify();
                     }))
-                    .child("Create a Gift Link"),
+                    .child(dc_intl::tr("Create a Gift Link")),
             );
 
         let content = if let Some(selector) = self.gift_quantity_selector(cx) {
@@ -5645,7 +5645,7 @@ impl Root {
         let payment_label = selected_source
             .as_ref()
             .map(|src| super::settings::payment_sources::picker_option_label(src, hide_pii))
-            .unwrap_or_else(|| "No payment method selected".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("No payment method selected").to_owned());
         let can_cycle_sources = valid_sources.len() > 1;
         let next_source_id = selected_source.as_ref().and_then(|cur| {
             let idx = valid_sources.iter().position(|s| s.id == cur.id)?;
@@ -5677,7 +5677,7 @@ impl Root {
                         .text_size(px(13.))
                         .line_height(px(18.))
                         .text_color(color("--text-default"))
-                        .child("Payment status could not be confirmed. Check Billing History before retrying to avoid duplicate charges."),
+                        .child(dc_intl::tr("Payment status could not be confirmed. Check Billing History before retrying to avoid duplicate charges.")),
                 )
             })
             .child(
@@ -6070,7 +6070,7 @@ impl Root {
                                 .child(
                                     review
                                         .discount_percent
-                                        .map(|p| format!("Discount (-{p}%)"))
+                                        .map(|p| dc_intl::msg!("pay.discount", percent = p))
                                         .unwrap_or_else(|| dc_intl::tr("Discount").to_owned()),
                                 )
                                 .child(format_money(-discount_cents)),
@@ -6277,7 +6277,7 @@ impl Root {
             } else if preview_loading {
                 dc_intl::tr("Loading...").to_owned()
             } else if purchase_uncertain {
-                "Check Billing History".to_owned()
+                dc_intl::tr("Check Billing History").to_owned()
             } else {
                 cta_text
             });
@@ -6916,7 +6916,7 @@ impl Root {
                 let msg = inner["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Failed to resend verification email.");
+                    .unwrap_or(dc_intl::tr("Failed to resend verification email."));
                 p.payment_error = Some(CheckoutPaymentError {
                     code: inner["code"].as_u64().unwrap_or(0) as u32,
                     message: msg.to_owned(),

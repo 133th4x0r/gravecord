@@ -372,7 +372,7 @@ impl Root {
             }
             let card = plugin_modal::shell("timezone-modal", 400.)
                 .child(plugin_modal::header(
-                    "Set Local Timezone",
+                    dc_intl::tr("Set Local Timezone"),
                     Some(format!("User: {user_label}")),
                     cx.listener(|_, _, _, cx| {
                         close_modal();

@@ -374,7 +374,7 @@ impl Root {
                 )
                 .child(
                     div().flex().mb(px(10.)).children(
-                        ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+                        super::timestamps::weekday_heads()
                             .into_iter()
                             .map(|name| {
                                 div()
@@ -385,7 +385,7 @@ impl Root {
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(gpui::hsla(0., 0., 0.98, 0.6))
-                                    .child(name.to_uppercase())
+                                    .child(name)
                             }),
                     ),
                 )

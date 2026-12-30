@@ -304,7 +304,7 @@ pub(super) fn built_in_commands(ctx: CommandScope) -> Vec<Cmd> {
             -15,
             "leave",
             Builtin::Leave,
-            "Leave group",
+            dc_intl::tr("Leave group"),
             vec![Opt::new(
                 "silent",
                 BOOLEAN,
@@ -1036,11 +1036,11 @@ pub(super) fn parse_value(opt: &Opt, text: &str) -> Result<(Value, String), &'st
         INTEGER => text
             .parse::<i64>()
             .map(|n| (json!(n), n.to_string()))
-            .map_err(|_| "Enter a whole number"),
+            .map_err(|_| dc_intl::tr("Enter a whole number")),
         NUMBER => text
             .parse::<f64>()
             .map(|n| (json!(n), n.to_string()))
-            .map_err(|_| "Enter a number"),
+            .map_err(|_| dc_intl::tr("Enter a number")),
         ATTACHMENT => Err(dc_intl::t("GRdFni")),
         _ => Err("Choose one from the list"),
     }
@@ -1915,7 +1915,7 @@ impl Root {
                 let (value, shown) = (choice.value.clone(), choice.label.clone());
                 self.fill_option(value, shown, run, cx);
             } else {
-                self.slash.notice = Some("No match".to_owned());
+                self.slash.notice = Some(dc_intl::tr("No match").to_owned());
                 cx.notify();
             }
             return;
@@ -2188,7 +2188,7 @@ impl Root {
                 dc_intl::tr("Oops! We encountered an error when trying to ban that user."),
                 cx,
             ),
-            ("timeout", true) => self.show_success_toast("User timed out.".to_owned(), cx),
+            ("timeout", true) => self.show_success_toast(dc_intl::tr("User timed out.").to_owned(), cx),
             ("timeout", false) => self.show_app_toast(
                 dc_intl::tr("Oops! We encountered an error when trying to timeout that user."),
                 cx,
@@ -2208,7 +2208,7 @@ impl Root {
                 }
             }
             ("thread", false) => self.show_app_toast(
-                "Oops! We encountered an error when trying to start that thread.",
+                dc_intl::tr("Oops! We encountered an error when trying to start that thread."),
                 cx,
             ),
             ("msg", true) => {

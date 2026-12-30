@@ -144,7 +144,7 @@ impl Root {
             .map_or(items.len(), |at| at + 1);
         items.insert(
             at,
-            Entry::Row(Row::new(Act::PluginServerInfo, "Server Info")),
+            Entry::Row(Row::new(Act::PluginServerInfo, dc_intl::tr("Server Info"))),
         );
         items
     }
@@ -689,7 +689,7 @@ impl Root {
                             .text_color(color("--text-default"))
                             .map(|this| match picture {
                                 Some(picture) => this.child(img(picture).size_full().rounded_full()),
-                                None => this.child(acronym(&known.name).to_uppercase()),
+                                None => this.child(dc_intl::uppercase(&acronym(&known.name))),
                             }),
                     )
                 }))

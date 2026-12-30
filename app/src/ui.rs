@@ -6742,7 +6742,7 @@ impl Root {
                 } else {
                     self.stores.saved.entry((channel, message)).or_insert(None);
                 }
-                self.put_app_toast("Unable to save message.".to_owned(), false, cx);
+                self.put_app_toast(dc_intl::tr("Unable to save message.").to_owned(), false, cx);
             }
             Update::ReactFailed {
                 channel,
@@ -13946,12 +13946,11 @@ impl Root {
                                 }),
                         )
                         .child(
-                            if mentions {
+                            dc_intl::uppercase(if mentions {
                                 dc_intl::tr("New Mentions")
                             } else {
                                 dc_intl::tr("New Unreads")
-                            }
-                            .to_uppercase(),
+                            }),
                         ),
                 )
                 .into_any_element(),
@@ -19132,7 +19131,7 @@ impl Root {
                                             .text_size(px(12.))
                                             .italic()
                                             .text_color(color("--text-muted"))
-                                            .child("↓ Replying to blocked message")
+                                            .child(dc_intl::tr("↓ Replying to blocked message"))
                                             .into_any_element(),
                                     )
                                 }
@@ -20343,7 +20342,7 @@ impl Root {
                         this.child(
                             self.with_tip(
                                 "edit-add-attachments",
-                                Tip::text("Add Attachments", Side::Top),
+                                Tip::text(dc_intl::tr("Add Attachments"), Side::Top),
                                 div()
                                     .size(px(32.))
                                     .flex()
@@ -21126,9 +21125,9 @@ impl Root {
                 "silent-message-toggle",
                 tooltip::Tip::text(
                     if silent {
-                        "Disable Silent Message"
+                        dc_intl::tr("Disable Silent Message")
                     } else {
-                        "Enable Silent Message"
+                        dc_intl::tr("Enable Silent Message")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21216,9 +21215,9 @@ impl Root {
                 "signature-toggle",
                 tooltip::Tip::text(
                     if enabled {
-                        "Disable Signature"
+                        dc_intl::tr("Disable Signature")
                     } else {
-                        "Enable Signature"
+                        dc_intl::tr("Enable Signature")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21240,9 +21239,9 @@ impl Root {
                 "talk-in-reverse-toggle",
                 tooltip::Tip::text(
                     if active {
-                        "Disable Talk In Reverse"
+                        dc_intl::tr("Disable Talk In Reverse")
                     } else {
-                        "Enable Talk In Reverse"
+                        dc_intl::tr("Enable Talk In Reverse")
                     },
                     tooltip::Side::Top,
                 ),
@@ -21272,9 +21271,9 @@ impl Root {
                 "hide-chat-buttons-toggle",
                 tooltip::Tip::text(
                     if state.open {
-                        "Hide Chat Buttons"
+                        dc_intl::tr("Hide Chat Buttons")
                     } else {
-                        "Show Chat Buttons"
+                        dc_intl::tr("Show Chat Buttons")
                     },
                     tooltip::Side::Top,
                 ),

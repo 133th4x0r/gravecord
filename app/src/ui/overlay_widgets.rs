@@ -812,7 +812,7 @@ fn keycap(key: String, first: bool) -> AnyElement {
         .text_size(px(10.))
         .line_height(px(14.))
         .font_weight(FontWeight(600.))
-        .child(key.to_uppercase())
+        .child(dc_intl::uppercase(&key))
         .into_any_element()
 }
 

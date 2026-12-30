@@ -192,7 +192,7 @@ pub fn checklist_step_labels(
         .get(task::ACHIEVEMENT_IN_GAME)
         .and_then(|t| t.task_title.as_deref())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Complete the quest objective");
+        .unwrap_or(dc_intl::tr("Complete the quest objective"));
     let reward_name = quest_copy::reward_name(quest, is_nitro, true);
     let step2_key = if has_already_linked && !quest.is_completed() && clickable_game_title {
         "GLZnbq"

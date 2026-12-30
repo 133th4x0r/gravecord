@@ -1217,7 +1217,7 @@ impl Root {
             let label = if cat_name.trim().is_empty() {
                 dc_intl::uppercase(dc_intl::tr("Favorites"))
             } else {
-                cat_name.to_uppercase()
+                dc_intl::uppercase(cat_name)
             };
             let chevron = if collapsed {
                 "overlay_chevron_right"

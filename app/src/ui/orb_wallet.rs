@@ -126,7 +126,7 @@ pub(crate) fn parse_orb_challenges(inner: &Value) -> Vec<OrbChallenge> {
             let title = a["title"]
                 .as_str()
                 .or_else(|| a["name"].as_str())
-                .unwrap_or("Challenge")
+                .unwrap_or(dc_intl::tr("Challenge"))
                 .to_owned();
             let orb_amount = a["reward_amount"]
                 .as_u64()

@@ -1407,10 +1407,10 @@ impl OnboardingState {
     /// `ql` and `isEducationUpsellDismissed`.
     fn upsell(&self) -> Option<&'static str> {
         let name = match self.step {
-            Step::Safety => "Safety Check",
+            Step::Safety => dc_intl::tr("Safety Check"),
             Step::Channels => dc_intl::tr("Default Channels"),
             Step::Questions => dc_intl::tr("Customization Questions"),
-            Step::Home => "Home Settings",
+            Step::Home => dc_intl::tr("Home Settings"),
             _ => return None,
         };
         (!self.upsells_dismissed.contains(name)).then_some(name)
@@ -1848,9 +1848,9 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "{}\n\nErrors: {}",
+                            "{}\n\n{}",
                             dc_intl::t("iG+nZx"),
-                            guide_error(body)
+                            dc_intl::msg!("server.errors", list = guide_error(body))
                         ),
                     );
                 }
@@ -1882,9 +1882,9 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "{}\n\nErrors: {}",
+                            "{}\n\n{}",
                             dc_intl::t("iG+nZx"),
-                            guide_error(body)
+                            dc_intl::msg!("server.errors", list = guide_error(body))
                         ),
                     );
                 }
@@ -1910,9 +1910,9 @@ impl Root {
                     self.onboarding_alert(
                         dc_intl::tr(GUIDE_SAVE_FAILED),
                         format!(
-                            "{}\n\nErrors: {}",
+                            "{}\n\n{}",
                             dc_intl::t("iG+nZx"),
-                            guide_error(body)
+                            dc_intl::msg!("server.errors", list = guide_error(body))
                         ),
                     );
                 }
@@ -3255,10 +3255,10 @@ impl Root {
 impl OnboardingState {
     fn upsell_name_for(&self, step: Step) -> Option<&'static str> {
         match step {
-            Step::Safety => Some("Safety Check"),
+            Step::Safety => Some(dc_intl::tr("Safety Check")),
             Step::Channels => Some(dc_intl::tr("Default Channels")),
             Step::Questions => Some(dc_intl::tr("Customization Questions")),
-            Step::Home => Some("Home Settings"),
+            Step::Home => Some(dc_intl::tr("Home Settings")),
             _ => None,
         }
     }

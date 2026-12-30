@@ -279,7 +279,7 @@ fn landing(kind: &str) -> Landing {
             redirect: None,
             error: (
                 dc_intl::tr("Oops, something went wrong..."),
-                "We were unable to link your PlayStation Network account. Please try again or contact support if the issue persists.",
+                dc_intl::tr("We were unable to link your PlayStation Network account. Please try again or contact support if the issue persists."),
             ),
         },
     }
@@ -912,7 +912,7 @@ impl Root {
                         .line_height(px(16.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
-                        .child(name.to_uppercase()),
+                        .child(dc_intl::uppercase(name)),
                 )
                 .child(
                     div()

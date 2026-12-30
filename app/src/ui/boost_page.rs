@@ -251,7 +251,7 @@ impl PowerupPerkModal {
                 guild_id,
                 sku_id,
                 title: dc_intl::tr("Server Theme").to_owned(),
-                description: "Give your server a custom gradient theme visible to all members."
+                description: dc_intl::tr("Give your server a custom gradient theme visible to all members.")
                     .to_owned(),
                 cost: 3,
                 is_active: false,
@@ -268,7 +268,7 @@ impl PowerupPerkModal {
                 guild_id,
                 sku_id,
                 title: dc_intl::tr("Server Tag").to_owned(),
-                description: "Let your members represent your server everywhere on Discord."
+                description: dc_intl::tr("Let your members represent your server everywhere on Discord.")
                     .to_owned(),
                 cost: 3,
                 is_active: false,
@@ -285,7 +285,7 @@ impl PowerupPerkModal {
                 guild_id,
                 sku_id,
                 title: dc_intl::tr("Custom Invite Link").to_owned(),
-                description: "Create a memorable custom invite link for your server.".to_owned(),
+                description: dc_intl::tr("Create a memorable custom invite link for your server.").to_owned(),
                 cost: 14,
                 is_active: false,
                 level_activated: false,
@@ -300,8 +300,8 @@ impl PowerupPerkModal {
             _ => Self {
                 guild_id,
                 sku_id: SKU_ROLE_STYLES,
-                title: "Enhanced Role Styles".to_owned(),
-                description: "Make certain roles stand out with animated, vibrant gradients."
+                title: dc_intl::tr("Enhanced Role Styles").to_owned(),
+                description: dc_intl::tr("Make certain roles stand out with animated, vibrant gradients.")
                     .to_owned(),
                 cost: 3,
                 is_active: false,
@@ -431,14 +431,14 @@ impl PowerupMultiPerkModal {
         Self {
             guild_id,
             title: dc_intl::tr("Server Tag Badge Packs").to_owned(),
-            subtitle: "Unlock themed icon packs for your server's members to wear everywhere."
+            subtitle: dc_intl::tr("Unlock themed icon packs for your server's members to wear everywhere.")
                 .to_owned(),
             can_manage,
             perks: vec![
                 MultiPerkItem {
                     sku_id: "1351706802684952641".to_owned(),
-                    title: "Fantasy Badge Pack".to_owned(),
-                    description: "Swords, shields, crowns, and arcane sigils for guild tags."
+                    title: dc_intl::tr("Fantasy Badge Pack").to_owned(),
+                    description: dc_intl::tr("Swords, shields, crowns, and arcane sigils for guild tags.")
                         .to_owned(),
                     cost: 3,
                     is_new: false,
@@ -447,8 +447,8 @@ impl PowerupMultiPerkModal {
                 },
                 MultiPerkItem {
                     sku_id: "1351706802684952642".to_owned(),
-                    title: "Cyber Badge Pack".to_owned(),
-                    description: "Neon glyphs and retro-futuristic emblems for your server tag."
+                    title: dc_intl::tr("Cyber Badge Pack").to_owned(),
+                    description: dc_intl::tr("Neon glyphs and retro-futuristic emblems for your server tag.")
                         .to_owned(),
                     cost: 3,
                     is_new: true,
@@ -457,8 +457,8 @@ impl PowerupMultiPerkModal {
                 },
                 MultiPerkItem {
                     sku_id: "1351706802684952643".to_owned(),
-                    title: "Cozy Badge Pack".to_owned(),
-                    description: "Teacups, plants, stars, and warm icons for community tags."
+                    title: dc_intl::tr("Cozy Badge Pack").to_owned(),
+                    description: dc_intl::tr("Teacups, plants, stars, and warm icons for community tags.")
                         .to_owned(),
                     cost: 3,
                     is_new: false,
@@ -467,7 +467,7 @@ impl PowerupMultiPerkModal {
                 },
             ],
             footer_info: Some(
-                "Disabling a pack removes its badges from your Server Tag picker.".to_owned(),
+                dc_intl::tr("Disabling a pack removes its badges from your Server Tag picker.").to_owned(),
             ),
             footer_action_label: Some(dc_intl::t("g5Ds69").to_owned()),
         }
@@ -1161,10 +1161,10 @@ impl Root {
                                             .items_center()
                                             .whitespace_nowrap()
                                             .child(tracked(
-                                                "BOOST THIS SERVER & UNLOCK",
+                                                dc_intl::tr("BOOST THIS SERVER & UNLOCK"),
                                                 HEADING_TRACKING,
                                             ))
-                                            .child(tracked("PERKS FOR EVERYONE", HEADING_TRACKING)),
+                                            .child(tracked(dc_intl::tr("PERKS FOR EVERYONE"), HEADING_TRACKING)),
                                     )
                                     .child(
                                         div()
@@ -1315,8 +1315,8 @@ impl Root {
                             "boost-perk-roles",
                             SKU_ROLE_STYLES,
                             "boost:roles",
-                            "Enhanced Role Styles",
-                            "Make certain roles stand out with animated, vibrant gradients.",
+                            dc_intl::tr("Enhanced Role Styles"),
+                            dc_intl::tr("Make certain roles stand out with animated, vibrant gradients."),
                             3u32,
                             Some(dc_intl::tr("NEW")),
                         ),
@@ -1325,7 +1325,7 @@ impl Root {
                             SKU_SERVER_TAG,
                             "boost:tag",
                             dc_intl::tr("Server Tag"),
-                            "Let your members represent your server everywhere on Discord.",
+                            dc_intl::tr("Let your members represent your server everywhere on Discord."),
                             3u32,
                             Some("oW0eUd"),
                         ),
@@ -3777,7 +3777,7 @@ impl Root {
                             .text_color(color("--text-link"))
                             .cursor_pointer()
                             .hover(|s| s.underline())
-                            .child("View Badge Packs")
+                            .child(dc_intl::tr("View Badge Packs"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let can_manage = this
                                     .powerup_level_modal
@@ -3921,7 +3921,7 @@ impl Root {
                     .text_size(px(12.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-feedback-critical"))
-                    .child("Removing")
+                    .child(dc_intl::tr("Removing"))
                     .into_any_element(),
                 MultiPerkStatus::Inactive => div()
                     .w_full()
@@ -4395,7 +4395,7 @@ pub(crate) fn powerup_coachmark_copy(kind: &PowerupCoachmarkKind) -> (String, St
             let title = if *is_game_server {
                 pc_copy("9L0pAN")
             } else {
-                let name = perk_name.as_deref().unwrap_or("Perk");
+                let name = perk_name.as_deref().unwrap_or(dc_intl::tr("Perk"));
                 dc_intl::format("gG8bI8", &[("perkName", Arg::Str(Cow::Borrowed(name)))])
             };
             let body = if *days_until_expiry == 0 {
@@ -4738,9 +4738,9 @@ impl Root {
                                                         .text_size(px(12.))
                                                         .text_color(color("--white"))
                                                         .child(if playing {
-                                                            "Playing · Server Boosting"
+                                                            dc_intl::tr("Playing · Server Boosting")
                                                         } else {
-                                                            "Paused · Server Boosting"
+                                                            dc_intl::tr("Paused · Server Boosting")
                                                         }),
                                                 )
                                                 .child(

@@ -266,7 +266,7 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "duplicate-category-modal",
-                title: "Duplicate Category".into(),
+                title: dc_intl::tr("Duplicate Category").into(),
                 subtitle: None,
                 body: Some(body.into_any_element()),
                 buttons: vec![

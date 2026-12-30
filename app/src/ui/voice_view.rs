@@ -2739,7 +2739,7 @@ impl Root {
         let first_name = participant_users
             .first()
             .map(|(_, n, _)| n.as_str())
-            .unwrap_or("Someone");
+            .unwrap_or(dc_intl::tr("Someone"));
         let subtitle = activity_participants_subtitle(first_name, participant_users.len().max(1));
 
         // `LN`: max 4 overlapping circular participant avatars with display-name tooltips.
@@ -6003,16 +6003,13 @@ impl Root {
                     .text_size(px(24.))
                     .font_weight(FontWeight(700.))
                     .text_color(color("--white"))
-                    .child("This is a locked voice channel"),
+                    .child(dc_intl::tr("This is a locked voice channel")),
             )
             .child(
                 div()
                     .text_size(px(14.))
                     .text_color(color("--white"))
-                    .child(format!(
-                        "You do not have permission to join {}.",
-                        channel.name
-                    )),
+                    .child(dc_intl::msg!("voice.locked-about", name = channel.name)),
             )
             .into_any_element()
     }

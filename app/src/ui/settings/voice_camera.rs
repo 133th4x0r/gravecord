@@ -289,7 +289,7 @@ impl Root {
                 camera: None,
                 latest: Arc::default(),
                 image: None,
-                error: Some(crate::ui::voice_video::GO_LIVE_CAMERA_CONFLICT.to_owned()),
+                error: Some(dc_intl::tr(crate::ui::voice_video::GO_LIVE_CAMERA_CONFLICT).to_owned()),
                 _task: Task::ready(()),
             });
             cx.notify();
@@ -344,7 +344,7 @@ impl Root {
                         if let Some(camera) = &test.camera
                             && camera.finished()
                         {
-                            test.error = camera.error().or(Some("The camera stopped.".to_owned()));
+                            test.error = camera.error().or(Some(dc_intl::tr("The camera stopped.").to_owned()));
                             test.camera = None;
                             cx.notify();
                         }

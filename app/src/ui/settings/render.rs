@@ -203,8 +203,13 @@ pub(super) fn label_track(available: f32, label: (Pixels, Pixels), control: f32)
 /// How tall a select's open list gets before it scrolls (the language list has 31 rows). The official list's own
 /// limit is not in the extracted dom; this holds eight rows.
 const SELECT_LIST_MAX: f32 = 336.;
-const VOICE_SOUNDS_LIST: &str = "voice_and_video_sounds_list";
-const SOUNDS_SHOWN_NODES: usize = 7;
+pub(super) const VOICE_SOUNDS_LIST: &str = "voice_and_video_sounds_list";
+pub(super) const SOUNDS_SHOWN_NODES: usize = 7;
+
+/// The words of a row's button in the interface language.
+fn button_text(text: &'static str) -> &'static str {
+    dc_intl::tr(text)
+}
 
 pub(super) fn runs_text(runs: Runs, base: &str) -> impl IntoElement {
     let mut text = String::new();
@@ -1793,14 +1798,21 @@ impl Root {
                 if *badge {
                     row = row.badge();
                 }
-                if !description.is_empty() {
+                let activity = *key == super::privacy::ACTIVITY_ROW;
+                if activity {
+                    row = row.description(self.activity_row_text());
+                } else if !description.is_empty() {
                     row = row.description(runs_text(description, "--text-subtle"));
                 }
                 if let Some(icon) = icon {
                     row = row.leading(super::tile(icon, "--background-mod-muted", "--icon-strong"));
                 }
                 if *clickable {
-                    row = row.link((!value.is_empty()).then(|| (*value).to_owned()));
+                    row = if activity {
+                        row.link_with(self.activity_row_servers())
+                    } else {
+                        row.link((!value.is_empty()).then(|| (*value).to_owned()))
+                    };
                     // A navigator opens the page of its `destinationKey`. The press is the row's own, so its whole
                     // hover box answers, the 12px it reaches past the panel's column included (a wrapper sized by
                     // the column left those edges dead).
@@ -1848,7 +1860,7 @@ impl Root {
                                             && self.unsubscribe_disabled(),
                                         |this| this.opacity(0.5),
                                     )
-                                    .child(button(id, *text, *kind))
+                                    .child(button(id, button_text(text), *kind))
                             })),
                     );
                 }
@@ -1910,14 +1922,14 @@ impl Root {
                         this.setting_choices.insert(key, Choice::On(!open));
                         cx.notify();
                     }))
-                    .child(if *key == voice::ADVANCED_ACCORDION {
+                    .child(if let Some(subtitle) = self.accordion_subtitle(key, children) {
                         // `useCollapsedSubtitle`: the titles of the rows it holds now.
                         label_block(label, false, &[]).flex_1().child(
                             div()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(color("--text-subtle"))
-                                .child(self.voice_accordion_subtitle(children)),
+                                .child(subtitle),
                         )
                     } else {
                         label_block(label, false, description).flex_1()
@@ -2225,8 +2237,33 @@ mod voice_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::label_track;
+    use super::{button_text, label_track};
     use gpui::px;
+
+    /// The buttons of the generated rows are in the interface language. The language is the whole process's, so the
+    /// check runs in one of its own.
+    #[test]
+    fn a_row_button_follows_the_language() {
+        const CHILD: &str = "GRAVECORD_TEST_ROW_BUTTON";
+        const NAME: &str = "a_row_button_follows_the_language";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let key = dc_intl::keys_of("Request Data").next().unwrap();
+        dc_intl::install("lt", &[&format!("{{\"{key}\":[\"Prašyti duomenų\"]}}")]).unwrap();
+        dc_intl::set_locale("lt");
+        assert_eq!(button_text("Request Data"), "Prašyti duomenų");
+        dc_intl::set_locale(dc_intl::DEFAULT_LOCALE);
+        assert_eq!(button_text("Request Data"), "Request Data");
+    }
 
     #[test]
     fn short_labels_split_the_spare_width_evenly() {

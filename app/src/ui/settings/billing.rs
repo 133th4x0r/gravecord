@@ -537,7 +537,7 @@ impl Root {
                             .current_period_end
                             .as_deref()
                             .and_then(medium_date)
-                            .unwrap_or_else(|| "next billing date".to_owned());
+                            .unwrap_or_else(|| dc_intl::tr("next billing date").to_owned());
                         cx.listener(move |this, _, _, cx| {
                             if canceled {
                                 this.open_nitro_resubscribe_modal(
@@ -609,9 +609,9 @@ impl Root {
                             .font_weight(FontWeight(800.))
                             .font_family(crate::ui::nitro::NITRO_FONT)
                             .child(
-                                sub.display_name()
-                                    .unwrap_or(dc_intl::tr("Nitro"))
-                                    .to_uppercase(),
+                                dc_intl::uppercase(
+                                    sub.display_name().unwrap_or(dc_intl::tr("Nitro")),
+                                ),
                             ),
                     )
                     .when_some(offer_badge, |row, badge| {
@@ -634,7 +634,7 @@ impl Root {
                                     color("--premium-tier-2-purple-for-gradients")
                                 })
                                 .child("✦")
-                                .child(badge.to_uppercase())
+                                .child(dc_intl::uppercase(&badge))
                                 .child("✦"),
                         )
                     }),
@@ -785,7 +785,7 @@ impl Root {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--control-primary-text-default"))
-                                            .child("Claim Discount")
+                                            .child(dc_intl::tr("Claim Discount"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.settings_extra.dialog = None;
                                                 this.nitro_mgmt_overlay = Some(
@@ -1353,7 +1353,7 @@ impl Root {
                         .unwrap_or_default();
                     let desc = payment["description"]
                         .as_str()
-                        .unwrap_or("Discord Purchase")
+                        .unwrap_or(dc_intl::tr("Discord Purchase"))
                         .to_owned();
                     let amount = payment["amount"].as_i64().unwrap_or(0);
                     let currency = payment["currency"].as_str().unwrap_or("usd");

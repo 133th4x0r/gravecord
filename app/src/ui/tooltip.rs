@@ -1166,7 +1166,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(700.))
-                    .child("In Voice Chat")
+                    .child(dc_intl::tr("In Voice Chat"))
                     .child(channel.clone())
                     .child(
                         div()
@@ -1342,7 +1342,7 @@ impl Root {
                                     .line_height(px(16.))
                                     .font_weight(FontWeight(900.))
                                     .text_color(color("--text-strong"))
-                                    .child(title.to_uppercase()),
+                                    .child(dc_intl::uppercase(title)),
                             )
                             .children(body.clone().map(|body| {
                                 div()

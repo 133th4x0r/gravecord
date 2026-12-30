@@ -624,7 +624,7 @@ fn date_line(date: &str) -> AnyElement {
         .font_weight(FontWeight(700.))
         .text_color(color("--text-muted"))
         .child(line())
-        .child(div().px(px(8.)).child(date.to_uppercase()))
+        .child(div().px(px(8.)).child(dc_intl::uppercase(date)))
         .child(line())
         .into_any_element()
 }
