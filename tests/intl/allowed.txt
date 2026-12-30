@@ -38,3 +38,53 @@ plugins/command_palette.rs	Shift
 plugins/command_palette.rs	Alt
 ui/full_profile.rs	Domain
 ui/settings/connections.rs	Domain
+plugins/registry.rs	Play on Desktop V2
+ui/game_profile.rs	IGDB
+ui/running_games.rs	IGDB
+# The plugin's own menu row; the message with these words is the two lines of a server's picture.
+ui/rail_folder_menu.rs	Change Icon
+# The sample server of the page, which the user's own servers stand for.
+ui/settings/pages.rs	1 member
+ui/settings/pages.rs	Control how your game and app activity is shared—what's visible and who sees it. You're sharing activity with gravecord fixture and 1 other server.
+# Drawn from their key: `Mb0cJJ` and `8zlqlD`.
+ui/nitro.rs	Longer messages up to 4000 characters
+ui/settings/server_boost_page.rs	You can Boost this server directly on this page! If you want to Boost a different server, you can find step-by-step instructions in our Help Center.
+# Texts of tables that `ui::message_text::filled` turns into their message where they are drawn.
+plugins/registry.rs	Suppress @everyone and @here
+plugins/registry.rs	30 minutes
+plugins/registry.rs	72 hours
+ui/boost_page.rs	2 Boosts
+ui/boost_page.rs	100 Emoji Slots
+ui/boost_page.rs	7 Boosts
+ui/boost_page.rs	50MB File Uploads
+ui/boost_page.rs	14 Boosts
+ui/boost_page.rs	100MB File Uploads
+ui/composer_plus.rs	8 hours
+ui/permission_spec.rs	Allows members to be more easily heard in this voice channel. When activated, the volume of others without this permission will be automatically lowered. Priority Speaker is activated by using the ,[object Object], keybind.
+ui/permission_spec.rs	Allows members to be more easily heard in these voice channels. When activated, the volume of others without this permission will be automatically lowered. Priority Speaker is activated by using the ,[object Object], keybind.
+ui/permission_spec.rs	Allows members to send sounds from server soundboard. Learn more.
+ui/permission_spec.rs	Allows members to be more easily heard in voice channels. When activated, the volume of others without this permission will be automatically lowered. Priority Speaker is activated by using the Push to Talk (Priority) keybind.
+ui/permission_spec.rs	Members with this permission will have every permission and will also bypass all channel specific permissions or restrictions (for example, these members would get access to all private channels). This is a dangerous permission to grant.
+ui/server_boost.rs	Upload up to 30 custom stickers and 150 custom emoji
+ui/server_boost.rs	Screen share in 1440p/60fps
+ui/server_boost.rs	Upload up to 60 custom stickers and 250 custom emoji
+ui/server_engagement.rs	5 minutes
+ui/server_engagement.rs	15 minutes
+ui/server_engagement.rs	30 minutes
+ui/settings/nitro_mgmt.rs	500MB File Uploads
+ui/settings/pages.rs	Show 18 more sounds
+ui/settings/pages.rs	Adjust the size of the interface. You can also change this with ctrl +/-.
+ui/settings/render.rs	2 minutes
+ui/settings/render.rs	3 minutes
+ui/settings/render.rs	4 minutes
+ui/settings/render.rs	5 minutes
+ui/settings/render.rs	6 minutes
+ui/settings/render.rs	7 minutes
+ui/settings/render.rs	8 minutes
+ui/settings/render.rs	9 minutes
+ui/settings/render.rs	10 minutes
+ui/settings/render.rs	Hide 18 sounds
+ui/settings/server_boost_page.rs	2 Boosts
+ui/settings/server_boost_page.rs	7 Boosts
+ui/settings/server_boost_page.rs	14 Boosts
+ui/message_text.rs	Level {tier}

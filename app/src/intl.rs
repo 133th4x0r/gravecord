@@ -435,6 +435,24 @@ mod tests {
         assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
     }
 
+    /// `settings/pages.rs` holds en-US texts, so whatever draws a field of it looks the field up.
+    #[test]
+    fn the_fields_of_a_settings_page_are_looked_up_where_they_are_drawn() {
+        let sources = sources();
+        let render = &sources["ui/settings/render.rs"];
+        for field in ["title", "group", "legend", "label"] {
+            assert!(!render.contains(&format!(".child({field})")), "{field} is drawn in English");
+        }
+        let voice = &sources["ui/settings/voice.rs"];
+        let body = |name: &str| {
+            let start = voice.find(&format!("fn {name}(")).unwrap();
+            &voice[start..start + voice[start..].find("\n    }").unwrap()]
+        };
+        assert_eq!(body("slider_row").matches("label_text(").count(), 2);
+        assert_eq!(body("slider_row").matches("label_text(dc_intl::tr(label))").count(), 2);
+        assert!(body("voice_accordion_subtitle").contains(".map(dc_intl::tr)"));
+    }
+
     /// A log line, a page's name or a setting's key is the same in every language.
     #[test]
     fn no_name_of_the_code_is_translated() {
@@ -538,6 +556,38 @@ mod tests {
         assert_eq!(found(source), []);
         // A checkout with CRLF reads the same.
         assert_eq!(found(&source.replace('\n', "\r\n")), []);
+    }
+
+    /// `tr` knows a message only as the catalog writes it, so a place that hands its text to `tr` does not help a text
+    /// without the message's tags, with another apostrophe or with the values already in it.
+    #[test]
+    fn a_text_copied_without_its_tags_or_with_its_values_is_found() {
+        for (text, key) in [
+            ("What's next?", "wx/o8Y"),
+            ("Here is something you should do!", "/Nhi8R"),
+            ("You haven't banned anybody... but if and when you must, do not hesitate!", "zfCsAw"),
+            ("50MB File Uploads", "aFRl53"),
+            ("Must also be registered on Discord for longer than 5 minutes.", "VS14ga"),
+            ("User was kicked from the server.", "9wzHDV"),
+        ] {
+            let source = format!("const DRAWN: [&str; 1] = [{text:?}];\nfn view() {{ div().child({text:?}); }}\n");
+            let rules = scan::Rules::read("drawn example.rs const DRAWN\n", "");
+            let found: Vec<_> = scan::untranslated("example.rs", &source, &rules, &scan::Catalog::read())
+                .into_iter()
+                .map(|found| (found.kind.letter(), found.literal.line, found.keys.contains(&key)))
+                .collect();
+            assert_eq!(found, [('b', 1, true), ('b', 2, true)], "{text}");
+        }
+        assert_eq!(
+            found("fn view() { div().child(format!(\"{free} of {total} {word} available\")); }"),
+            [('b', 1, "{free} of {total} {word} available".to_owned())]
+        );
+        assert_eq!(found("fn view() { text(format!(\"Level {tier}\")); }"), [('b', 1, "Level {tier}".to_owned())]);
+        // Another sentence between the words of a message is not its value.
+        assert_eq!(
+            found("fn view() { div().child(\"User lost all of their things and was kicked from the server.\"); }"),
+            [('c', 1, "User lost all of their things and was kicked from the server.".to_owned())]
+        );
     }
 
     /// A piece of a text of the client's own is not the message that happens to read like it.

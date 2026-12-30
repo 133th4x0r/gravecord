@@ -681,6 +681,10 @@ pub struct Found {
 pub struct Catalog {
     /// Messages of words around tags, links and values, by their longest literal pieces.
     parts: HashMap<String, Vec<&'static str>>,
+    /// Messages by their words as [`plain`] writes them.
+    plain: HashMap<String, Vec<&'static str>>,
+    /// Messages with values, by their longest word: what stands around the values, and the key.
+    around: HashMap<String, Vec<(Vec<String>, &'static str)>>,
 }
 
 /// The shortest piece of a message that counts as a part of it.
@@ -698,7 +702,42 @@ impl Catalog {
                 }
             }
         });
-        Self { parts }
+        let mut whole: HashMap<String, Vec<&'static str>> = HashMap::new();
+        let mut around: HashMap<String, Vec<(Vec<String>, &'static str)>> = HashMap::new();
+        dc_intl::each_skeleton(&mut |key, text| {
+            let text = plain(text);
+            if text.contains(dc_intl::TEMPLATE_HOLE)
+                && let Some(longest) = words(&text).max_by_key(|word| word.len())
+            {
+                let pieces = text.split(dc_intl::TEMPLATE_HOLE).map(str::to_owned).collect();
+                around.entry(longest.to_lowercase()).or_default().push((pieces, key));
+            }
+            whole.entry(text).or_default().push(key);
+        });
+        Self { parts, plain: whole, around }
+    }
+
+    /// The messages a text was copied from although the catalog does not know it as written: without the tags, with
+    /// another apostrophe or space, or with the values already in it. `tr` leaves such a text in English.
+    fn copied(&self, literal: &Literal) -> Option<Vec<&'static str>> {
+        let text = plain(&if literal.template { skeleton(&literal.text) } else { literal.text.clone() });
+        // One word beside a value ("Added {n} {things}") is too little to tell a message by.
+        let told = !text.contains(dc_intl::TEMPLATE_HOLE) || words(&text).count() >= 2;
+        if let Some(keys) = self.plain.get(&text).filter(|_| told) {
+            // A key can stand in the catalog as its own text.
+            return Some(keys.iter().copied().filter(|key| *key != text).collect()).filter(|keys: &Vec<_>| !keys.is_empty());
+        }
+        if literal.template {
+            // `Level {tier}` where the catalog has "Level 1", "Level 2" and "Level 3".
+            let first: Vec<_> = dc_intl::keys_of(&text.replace(dc_intl::TEMPLATE_HOLE, "1")).collect();
+            if text.contains(dc_intl::TEMPLATE_HOLE) && !first.is_empty() {
+                return Some(first);
+            }
+        }
+        words(&text).find_map(|word| {
+            let known = self.around.get(&word.to_lowercase())?;
+            known.iter().find(|(pieces, _)| filled(pieces, &text)).map(|(_, key)| vec![*key])
+        })
     }
 
     fn keys(&self, literal: &Literal) -> Option<(Kind, Vec<&'static str>)> {
@@ -721,6 +760,54 @@ impl Catalog {
         }
         self.parts.get(text).map(|keys| (Kind::Part, keys.clone()))
     }
+}
+
+/// `text` with straight apostrophes, one plain space for each white space and one hole for values side by side: a
+/// message counts its noun itself, where a template takes the number and the noun as two.
+fn plain(text: &str) -> String {
+    let hole = dc_intl::TEMPLATE_HOLE;
+    let mut out = text.replace('\u{2019}', "'").split_whitespace().collect::<Vec<_>>().join(" ");
+    let (pair, one) = (format!("{hole} {hole}"), hole.to_string());
+    while out.contains(&pair) {
+        out = out.replace(&pair, &one);
+    }
+    out
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !(ch.is_alphabetic() || ch == '\'')).filter(|word| word.chars().count() >= 2)
+}
+
+/// Whether `text` is the message of `pieces` with its values in it: numbers beside a word of four letters, or any
+/// short values between four words or more.
+fn filled(pieces: &[String], text: &str) -> bool {
+    let [first, inner @ .., last] = pieces else {
+        return false;
+    };
+    let Some(mut rest) = text.strip_prefix(first.as_str()).and_then(|rest| rest.strip_suffix(last.as_str())) else {
+        return false;
+    };
+    let mut values = Vec::new();
+    for piece in inner {
+        let Some((value, after)) = rest.split_once(piece.as_str()) else {
+            return false;
+        };
+        values.push(value);
+        rest = after;
+    }
+    values.push(rest);
+    if values.iter().any(|value| value.trim().is_empty() || value.chars().count() > 40) {
+        return false;
+    }
+    let fixed: Vec<&str> = pieces.iter().flat_map(|piece| words(piece)).collect();
+    let number = |value: &&str| value.contains(|ch: char| ch.is_ascii_digit()) && value.chars().count() <= 14;
+    // Three small words in a row are a part of another sentence, not a value.
+    let sentence = |value: &&str| {
+        let small = |word: &&str| word.chars().count() >= 3 && word.chars().all(char::is_lowercase);
+        value.split(' ').collect::<Vec<_>>().windows(3).any(|three| three.iter().all(small))
+    };
+    (values.iter().all(number) && fixed.iter().any(|word| word.chars().count() >= 4))
+        || (fixed.len() >= 4 && !values.iter().any(sentence))
 }
 
 /// The words of a `format!` template with each run of `{...}` as one hole.
@@ -895,7 +982,12 @@ pub fn untranslated(file: &str, source: &str, rules: &Rules, catalog: &Catalog) 
                 return None;
             }
             let (kind, keys) = match (catalog.keys(&literal), rule) {
-                (_, Some(Rule::Own)) | (None, _) => (Kind::Own, Vec::new()),
+                (_, Some(Rule::Own)) => (Kind::Own, Vec::new()),
+                // The place that draws it asks `tr`, which does not know it.
+                (None, _) => match catalog.copied(&literal) {
+                    Some(keys) => (Kind::Part, keys),
+                    None => (Kind::Own, Vec::new()),
+                },
                 (Some(_), Some(_)) => return None,
                 (Some(found), None) => found,
             };

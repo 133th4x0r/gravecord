@@ -766,17 +766,24 @@ pub fn template_key(skeleton_text: &str) -> Option<&'static str> {
     static TEMPLATES: OnceLock<std::collections::HashMap<String, &'static str>> = OnceLock::new();
     let templates = TEMPLATES.get_or_init(|| {
         let mut map = std::collections::HashMap::new();
-        en_us().each_message(|key, message| {
-            let mut text = String::new();
-            skeleton(&message.nodes, &mut text);
-            if text.contains(TEMPLATE_HOLE) && !map.contains_key(&text) {
-                let key: &'static str = Box::leak(key.to_owned().into_boxed_str());
-                map.insert(text, key);
+        each_skeleton(&mut |key, text| {
+            if text.contains(TEMPLATE_HOLE) && !map.contains_key(text) {
+                map.insert(text.to_owned(), key);
             }
         });
         map
     });
     templates.get(skeleton_text).copied()
+}
+
+/// Calls `each` with the key of every en-US message and its words: without its tags, each run of values a
+/// [`TEMPLATE_HOLE`].
+pub fn each_skeleton(each: &mut dyn FnMut(&'static str, &str)) {
+    en_us().each_message(|key, message| {
+        let mut text = String::new();
+        skeleton(&message.nodes, &mut text);
+        each(Box::leak(key.to_owned().into_boxed_str()), &text);
+    });
 }
 
 /// Calls `each` with the key and every piece of plain words of the en-US messages that are more than one text: what

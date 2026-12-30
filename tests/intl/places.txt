@@ -36,6 +36,7 @@ translates intl_or
 translates gs_copy
 translates hub_copy
 translates clips_coach_intl
+translates super::message_text::filled
 
 # Keys and the names of their values.
 hidden dc_intl::t
@@ -346,6 +347,7 @@ own plugins/review_db.rs fn parse_sender
 own plugins/rich_presence.rs *
 own plugins/tone_indicators.rs const DEFAULT_INDICATORS
 own plugins/voice_channel_log.rs fn describe
+own plugins/registry.rs const BAN_REASON_DELETE_OPTIONS
 own ui/checkpoint_data.rs *
 own ui/clips/model.rs fn title
 own ui/login.rs .notice#1
