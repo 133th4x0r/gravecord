@@ -27,6 +27,7 @@ mod instance;
 mod intl;
 mod keep_awake;
 mod latency;
+mod log_writer;
 mod logging;
 mod login_art;
 mod lottie;
@@ -658,6 +659,7 @@ fn limit_the_quit() {
         .spawn(|| {
             std::thread::sleep(QUIT_LIMIT);
             tracing::warn!("quitting takes too long; the process ends now");
+            logging::drain();
             unsafe {
                 let _ = TerminateProcess(GetCurrentProcess(), 0);
             }
@@ -665,7 +667,9 @@ fn limit_the_quit() {
 }
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let ended = run();
+    logging::drain();
+    match ended {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             report_fatal(&error);

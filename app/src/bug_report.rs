@@ -213,6 +213,7 @@ fn write(data: &Path, folder: &Path, slow: Option<String>) -> io::Result<Saved> 
 
 /// Saves a report to the Downloads folder, or next to the logs when there is none.
 pub fn save() -> Result<Saved, String> {
+    crate::logging::drain();
     let data = crate::storage::data_dir().ok_or("there is no data folder")?;
     let folder = crate::storage::home_dir()
         .map(|home| home.join("Downloads"))
