@@ -212,7 +212,7 @@ impl Root {
             return control(format!("theme-store-installed-{slug}"))
                 .h(px(32.))
                 .child(icon("circle_check", 16., "--text-feedback-positive"))
-                .child(dc_intl::tr("Installed"))
+                .child(dc_intl::t("word.installed"))
                 .text_size(px(13.))
                 .text_color(color("--text-subtle"))
                 .on_click(

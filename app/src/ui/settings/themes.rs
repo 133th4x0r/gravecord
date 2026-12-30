@@ -406,7 +406,7 @@ impl ThemesTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Local => dc_intl::tr("Installed"),
+            Self::Local => dc_intl::t("word.installed"),
             Self::Store => dc_intl::tr("Store"),
             Self::Online => dc_intl::tr("Links"),
             Self::QuickCss => "QuickCSS",

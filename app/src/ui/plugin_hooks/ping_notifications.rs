@@ -177,7 +177,7 @@ impl Root {
         let reason = if is_dm && settings.dms {
             Some(dc_intl::tr("DM"))
         } else if is_mention && settings.mentions {
-            Some(dc_intl::tr("Mention"))
+            Some(dc_intl::t("word.mention"))
         } else if !is_dm && is_friend && settings.friends {
             Some(dc_intl::tr("Friend"))
         } else {

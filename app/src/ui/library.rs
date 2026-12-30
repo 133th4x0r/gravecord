@@ -1408,7 +1408,7 @@ impl Root {
                 {
                     Some("steam") => "Steam".to_owned(),
                     Some("battlenet") => "Battle.net".to_owned(),
-                    Some("epic") => dc_intl::tr("Epic").to_owned(),
+                    Some("epic") => dc_intl::t("word.epic").to_owned(),
                     Some("gog") => "GOG".to_owned(),
                     Some("origin") => "Origin".to_owned(),
                     Some("uplay") => "Uplay".to_owned(),

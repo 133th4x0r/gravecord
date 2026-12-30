@@ -138,7 +138,7 @@ pub(super) fn platform_display_name(kind: &str) -> &'static str {
         "riotgames" => "Riot Games",
         "battlenet" => "Battle.net",
         "letterboxd" => "Letterboxd",
-        _ => dc_intl::tr("Application"),
+        _ => dc_intl::t("word.application"),
     }
 }
 

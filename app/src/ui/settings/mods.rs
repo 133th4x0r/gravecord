@@ -252,6 +252,11 @@ fn row(title: impl Into<SharedString>, description: &str, control: impl IntoElem
         .into_any_element()
 }
 
+/// A choice of a plugin setting, with its values filled in.
+fn option_text(name: &'static str) -> SharedString {
+    if plugins::is_word(name) { plugins::word(name).into() } else { crate::ui::message_text::filled(name) }
+}
+
 /// Whether `text` or its message in the chosen language has `query` in it, ignoring case.
 fn reads(text: &'static str, query: &str) -> bool {
     text.to_lowercase().contains(&query.to_lowercase())
@@ -278,7 +283,7 @@ fn shown_texts(def: &Def) -> Rc<str> {
             let lines: Vec<String> = std::iter::once(def.description)
                 .chain(tags)
                 .chain(settings)
-                .map(|text| dc_intl::lowercase(dc_intl::tr(text)))
+                .map(|text| dc_intl::lowercase(plugins::word(text)))
                 .collect();
             lines.join("\n").into()
         };
@@ -316,7 +321,7 @@ fn matches(def: &Def, query: &str) -> bool {
         || def
             .settings
             .iter()
-            .any(|setting| found(setting.label) || found(setting.description))
+            .any(|setting| found(plugins::word_in_english(setting.label)) || found(setting.description))
         || (dc_intl::locale() != dc_intl::DEFAULT_LOCALE && shown_texts(def).contains(&shown))
 }
 
@@ -1519,7 +1524,7 @@ impl Root {
             });
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
-                dc_intl::tr(setting.label),
+                plugins::word(setting.label),
                 &crate::ui::message_text::filled(setting.description),
                 render::plugin_switch(
                     SharedString::from(format!("plugin-setting-{id}-{key}")),
@@ -1571,7 +1576,7 @@ impl Root {
                     format!("{current}")
                 };
                 row(
-                    dc_intl::tr(setting.label),
+                    plugins::word(setting.label),
                     dc_intl::tr(setting.description),
                     div()
                         .flex()
@@ -1594,7 +1599,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(label(dc_intl::tr(setting.label)))
+                .child(label(plugins::word(setting.label)))
                 .child(subtle(crate::ui::message_text::filled(setting.description)))
                 .child(div().flex().flex_col().gap(px(4.)).children(
                     options.iter().enumerate().map(|(index, (name, lit))| {
@@ -1625,7 +1630,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child(crate::ui::message_text::filled(name)),
+                                    .child(option_text(name)),
                             )
                     }),
                 ))
@@ -1636,7 +1641,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(label(dc_intl::tr(setting.label)))
+                    .child(label(plugins::word(setting.label)))
                     .child(subtle(crate::ui::message_text::filled(setting.description)))
                     .children(field.map(|editor| {
                         let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
@@ -1664,7 +1669,7 @@ impl Root {
             } => self.list_setting_editor(
                 id,
                 key,
-                dc_intl::tr(setting.label),
+                plugins::word(setting.label),
                 dc_intl::tr(setting.description),
                 fields,
                 *trailing_empty,
@@ -1866,7 +1871,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(dc_intl::tr(field.label)),
+                                            .child(plugins::word(field.label)),
                                     )
                                 })
                                 .child(
@@ -1903,7 +1908,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(dc_intl::tr(field.label)),
+                                            .child(plugins::word(field.label)),
                                     )
                                 })
                                 .child(div().flex().flex_col().gap(px(4.)).children(
@@ -1951,7 +1956,7 @@ impl Root {
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-default"))
-                                                    .child(dc_intl::tr(opt_name)),
+                                                    .child(plugins::word(opt_name)),
                                             )
                                     }),
                                 )),
@@ -1962,7 +1967,7 @@ impl Root {
                         let stored_for_switch = stored_rows.clone();
                         let field_key = field.key;
                         card = card.child(row(
-                            dc_intl::tr(field.label),
+                            plugins::word(field.label),
                             dc_intl::tr(field.description),
                             render::plugin_switch(
                                 SharedString::from(format!(
@@ -2476,7 +2481,7 @@ fn list_row_title(
             && let ListFieldKind::Select { options, .. } = field.kind
             && let Some((label, _)) = options.iter().find(|(_, lit)| lit.matches(key_val))
         {
-            return crate::ui::message_text::filled(label).to_string();
+            return option_text(label).to_string();
         }
         if let Some(text) = key_val.as_str()
             && !text.is_empty()
@@ -2606,6 +2611,24 @@ mod tests {
             .map(|def| def.id)
             .collect();
         assert_eq!(left, Vec::<&str>::new());
+        // A word that Discord has in another sense stands in the registry as a key, and is found by both its texts.
+        assert_eq!(plugins::word("word.delete-key"), "Delete");
+        assert_eq!(plugins::word("Delete"), "Sil");
+        assert_eq!(option_text("word.watching"), "\u{130}zliyor");
+        assert_eq!(plugins::word_in_english("word.watching"), "Watching");
+        let bypass = plugins::def("BypassStatus").unwrap();
+        assert!(matches(bypass, "guilds") && matches(bypass, "sunucular"));
+        let labels = plugins::DEFS.iter().flat_map(|def| def.settings).flat_map(|setting| {
+            let options = match &setting.kind {
+                Kind::Select { options, .. } => *options,
+                _ => &[],
+            };
+            options.iter().map(|(name, _)| *name).chain([setting.label])
+        });
+        for label in labels.filter(|label| plugins::is_word(label)) {
+            assert_ne!(plugins::word_in_english(label), label);
+            assert_ne!(plugins::word(label), "", "{label}");
+        }
     }
 
     #[test]

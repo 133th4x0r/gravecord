@@ -47,7 +47,7 @@ impl VideoStats {
                 } else {
                     kinds.join(", ")
                 };
-                rows.push((dc_intl::tr("Format"), format, false));
+                rows.push((dc_intl::t("word.format"), format, false));
             }
             let rate = self
                 .frame_rate

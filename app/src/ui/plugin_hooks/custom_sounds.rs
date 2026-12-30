@@ -139,12 +139,14 @@ impl Root {
         });
         let scroll = CARD.with(|cell| cell.borrow().scroll.clone());
         let query = search_ed.read(cx).text().trim().to_lowercase();
+        let shown_query = dc_intl::lowercase(search_ed.read(cx).text().trim());
         let rows: Vec<_> = ensure_data(|data| {
             SOUND_CATALOG
                 .iter()
                 .filter(|entry| {
                     query.is_empty()
                         || entry.name.to_lowercase().contains(&query)
+                        || dc_intl::lowercase(dc_intl::tr(entry.name)).contains(&shown_query)
                         || entry.id.to_lowercase().contains(&query)
                 })
                 .map(|entry| {
@@ -234,7 +236,7 @@ impl Root {
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-strong"))
                                             .truncate()
-                                            .child(sname),
+                                            .child(dc_intl::tr(sname)),
                                     )
                                     .child(
                                         div()
@@ -333,7 +335,7 @@ impl Root {
                                     .child(
                                         super::action_chip(
                                             SharedString::from(format!("cs-play-{sid}")),
-                                            dc_intl::t("359Pbd"),
+                                            dc_intl::t("word.play-sound"),
                                             true,
                                             false,
                                         )

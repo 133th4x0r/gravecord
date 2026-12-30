@@ -276,7 +276,7 @@ impl Render for PiPWindow {
                                     })
                                     .size(px(14.)),
                             )
-                            .child(if playing { dc_intl::tr("Pause") } else { dc_intl::t("359Pbd") })
+                            .child(if playing { dc_intl::tr("Pause") } else { dc_intl::t("nSHoxC") })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })

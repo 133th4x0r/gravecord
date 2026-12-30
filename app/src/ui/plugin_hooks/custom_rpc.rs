@@ -78,7 +78,7 @@ const TYPES: &[(&str, u64)] = &[
     ("Playing", 0),
     ("Streaming", 1),
     ("Listening", 2),
-    ("Watching", 3),
+    ("word.watching", 3),
     ("Competing", 5),
 ];
 const MODES: &[(&str, u64)] = &[
@@ -851,7 +851,7 @@ impl Root {
                                         .text_size(px(16.))
                                         .line_height(px(20.))
                                         .text_color(color("--text-default"))
-                                        .child(dc_intl::tr(name)),
+                                        .child(crate::plugins::word(name)),
                                 )
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     crate::plugins::update(|state| {

@@ -148,6 +148,9 @@ hidden ui/guild_events/menu.rs fn event_calendar_location
 drawn plugins/limitless_screenshare.rs fn resolution
 drawn plugins/client_theme.rs const PRESETS
 drawn plugins/experiments_table.rs const DEFINITIONS
+drawn plugins/custom_sounds.rs SoundEntry.name
+hidden plugins/custom_sounds.rs SoundEntry.id
+hidden plugins/custom_sounds.rs SoundEntry.seasonal
 drawn plugins/registry.rs *
 drawn plugins/tags.rs fn label
 drawn plugins/translate_ext.rs const LANGUAGES
@@ -331,7 +334,6 @@ hidden autostart.rs *
 hidden net.rs fn variant
 hidden net/song_spotlight.rs get_json
 hidden notifications/linux.rs .emit_signal
-hidden plugins/custom_sounds.rs const SOUND_CATALOG
 hidden plugins/fast_delete_channels.rs const VALID_KEYCODES
 hidden plugins/font_loader.rs const FEATURED_FONTS
 hidden plugins/ingtoninator.rs fn ington_suffix

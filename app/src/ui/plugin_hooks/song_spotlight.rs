@@ -905,7 +905,7 @@ impl Root {
                                     d.child(
                                         action_chip(
                                             SharedString::from(format!("ss-open-{idx}")),
-                                            dc_intl::tr("Open"),
+                                            dc_intl::t("gravecord.open"),
                                             false,
                                             false,
                                         )
