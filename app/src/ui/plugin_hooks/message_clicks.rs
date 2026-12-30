@@ -1458,7 +1458,7 @@ mod root_tests {
                 }))
                 .unwrap();
                 root.stores.messages.insert(POST, vec![message.clone()]);
-                let bar = root.bar_caps(&message, false);
+                let bar = root.bar_caps(&message, true);
                 let items = message_items_saved(true, root.saved_flags(THEIRS));
                 let menu = |action: Action| {
                     items.iter().any(|item| match item {
