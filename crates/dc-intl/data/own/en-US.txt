@@ -5699,3 +5699,9 @@ word.console = Console
 word.user = User
 word.active = Active
 word.stop-recording = Stop Recording
+
+# Notifications from the accounts that are signed in here and not open: Manage Accounts and Settings > Notifications,
+# and the line of such a notification that names its account.
+accounts.notifications = Notifications from All Accounts
+accounts.notifications-about = Also get notifications from your other accounts on this device. Each one stays connected in the background.
+accounts.notification-for = For {username}

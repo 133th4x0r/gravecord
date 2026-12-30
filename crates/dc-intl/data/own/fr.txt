@@ -5987,3 +5987,7 @@ hPpw6H = Rechercher des membres
 b6K+9r = Sélectionner {count, plural, one {# membre} other {# membres}}
 BGdrAB = Saisis au moins un identifiant ou nom d'utilisateur
 8B1n+M = Saisis {max, number} entrées au maximum
+
+accounts.notifications = Notifications de tous les comptes
+accounts.notifications-about = Reçois aussi les notifications de tes autres comptes sur cet appareil. Chacun reste connecté en arrière-plan.
+accounts.notification-for = Pour {username}

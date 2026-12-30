@@ -5987,3 +5987,7 @@ hPpw6H = Buscar membros
 b6K+9r = Selecionar {count, plural, one {# membro} other {# membros}}
 BGdrAB = Digite pelo menos um ID ou nome de usuário
 8B1n+M = Digite no máximo {max, number} entradas
+
+accounts.notifications = Notificações de todas as contas
+accounts.notifications-about = Receba também notificações das suas outras contas neste dispositivo. Cada uma fica conectada em segundo plano.
+accounts.notification-for = Para {username}

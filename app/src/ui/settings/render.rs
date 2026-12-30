@@ -315,6 +315,10 @@ fn toggle_switch(this: &mut Root, key: &'static str, on: bool, cx: &mut Context<
         this.toggle_focus_mode(cx);
         return;
     }
+    if key == super::notifications_page::OTHER_ACCOUNTS {
+        this.set_account_notifications(!on, cx);
+        return;
+    }
     if key == super::clips::DECOUPLED {
         this.set_clips_decoupled_enabled(!on, cx);
         cx.notify();
@@ -1390,9 +1394,11 @@ impl Root {
                 // Each row keeps its official key as its id, the anchor the subnav and search scroll to.
                 // Rows the generated page lacks go after the row they follow; rows whose predicate fails are left out.
                 let mut shown: Vec<&'static Node> = Vec::new();
+                let each_account = crate::other_accounts::Switches::load().enabled;
                 for child in children.iter() {
                     shown.push(child);
                     shown.extend(self.voice_rows_after(child.key()));
+                    shown.extend(super::notifications_page::rows_after(child.key(), each_account));
                 }
                 shown.retain(|child| {
                     self.voice_row_shown(child.key()) && self.appearance_row_shown(child.key())
@@ -1979,6 +1985,9 @@ impl Root {
                 "appearance_custom_themes_upsell" => self.custom_theme_card(window, cx),
                 "appearance_client_themes" => self.color_themes(cx),
                 "appearance_in_app_icon" => self.app_icon_grid(cx),
+                super::notifications_page::OTHER_ACCOUNT_LIST => self
+                    .account_notification_rows("settings", cx)
+                    .unwrap_or_else(|| div().into_any_element()),
                 // The Accessibility preview's place: its box follows the window height (`max-height: 25vh`).
                 "decoration"
                     if self

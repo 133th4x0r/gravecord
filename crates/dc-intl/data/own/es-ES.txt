@@ -6039,3 +6039,7 @@ Ds8IST = Mostrar público
 IQmRBE = Mostrar público, {count, plural, one {# solicitud para hablar pendiente} other {# solicitudes para hablar pendientes}}
 P63Z/o = Aún no hay nadie en el escenario
 CJ0I6C = {count, plural, one {# participante más} other {# participantes más}}
+
+accounts.notifications = Notificaciones de todas las cuentas
+accounts.notifications-about = Recibe también notificaciones de tus otras cuentas en este dispositivo. Cada una sigue conectada en segundo plano.
+accounts.notification-for = Para {username}

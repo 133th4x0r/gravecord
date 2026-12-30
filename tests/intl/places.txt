@@ -417,6 +417,8 @@ hidden ui/settings/voice.rs fn windows_key_name
 hidden ui/settings/voice.rs fn windows_code
 hidden ui/settings/voice.rs fn shortcut_text
 hidden ui/settings/notifications_page.rs const TTS_TYPES
+drawn ui/settings/notifications_page.rs Switch.label
+drawn ui/settings/notifications_page.rs Switch.description
 hidden ui/settings/voice_camera/background/clip.rs *
 hidden ui/settings/voice_camera.rs dc_media::Error::Unsupported
 drawn ui/settings/keybinds.rs fn plugin_action
