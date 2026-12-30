@@ -1,5 +1,6 @@
 //! What a click on a row does besides opening it: the mute row of a context menu mutes by itself, and the middle
 //! button opens a channel, conversation or server in a tab behind the open one, and the links and pictures of a message.
+//! The submenu of a folder's menu takes its clicks.
 
 use crate::net::request_channel;
 use crate::ui::Root;
@@ -235,4 +236,46 @@ fn a_middle_click_opens_a_picture_of_a_message() {
         [json!([]), picture],
         [60., 90.],
     );
+}
+
+fn middle_of([x, y, width, height]: [f32; 4]) -> gpui::Point<gpui::Pixels> {
+    point(px(x + width / 2.), px(y + height / 2.))
+}
+
+/// Opens the menu of a new folder around `guilds`. Gives the folder's id.
+fn folder_menu(root: &Entity<Root>, cx: &mut VisualTestContext, guilds: &[Id]) -> u64 {
+    let folder = root.update(cx, |root, cx| {
+        let folder = root
+            .stores
+            .folders
+            .create_folder(guilds, Some("Work"))
+            .expect("a folder");
+        root.open_folder_menu(folder, point(px(100.), px(100.)), cx);
+        folder
+    });
+    cx.run_until_parked();
+    folder
+}
+
+#[test]
+fn a_folder_moves_to_the_start_from_its_submenu() {
+    run(|root, cx| {
+        let place = |cx: &mut VisualTestContext, last: bool| {
+            root.read_with(cx, |root, _| {
+                let roots = root.stores.folders.roots();
+                roots[if last { roots.len() - 1 } else { 0 }].id()
+            })
+        };
+        let last = place(cx, true);
+        let folder = folder_menu(root, cx, &[last]);
+        assert_eq!(place(cx, true), folder);
+        let row = middle_of(drawn(root, cx, "folder-menu-move"));
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.run_until_parked();
+        let row = middle_of(drawn(root, cx, "folder-menu-first"));
+        cx.simulate_click(row, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(place(cx, false), folder);
+        root.read_with(cx, |root, _| assert!(root.rail_folders.menu.is_none()));
+    });
 }

@@ -4,6 +4,7 @@
 //! item hides it) and is built from the module.
 
 use super::{Root, color, editor_style, icon, modal};
+use crate::parity::Parity as _;
 use crate::editor::{Editor, EditorEvent};
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
@@ -101,6 +102,13 @@ fn text_line(text: &'static str, weight: f32, tint: &'static str) -> gpui::Div {
         .font_weight(FontWeight(weight))
         .text_color(color(tint))
         .child(text)
+}
+
+/// Tells where the submenu it fills is drawn.
+pub(super) fn submenu_bounds(bounds: super::keyboard::Beside) -> impl IntoElement {
+    canvas(move |drawn, _, _| bounds.set(Some(drawn)), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
 }
 
 impl Root {
@@ -202,10 +210,12 @@ impl Root {
             .into_any_element(),
             separator().into_any_element(),
         ];
+        let beside = self.rail_folders.submenu.clone();
+        beside.set(None);
         if let Some((first_disabled, last_disabled)) = placements {
             let submenu = open.sub;
             let sub_row = |id: &'static str, label: &'static str, disabled: bool, place| {
-                row(id, label, disabled).when(!disabled, |this| {
+                row(id, label, disabled).parity(id).when(!disabled, |this| {
                     this.on_click(cx.listener(move |this, _, _, cx| {
                         let patch = this.stores.move_guild(folder, place);
                         this.send_rail_patch(patch);
@@ -216,6 +226,7 @@ impl Root {
             };
             rows.push(
                 row("folder-menu-move", dc_intl::tr("Move to..."), false)
+                    .parity("folder-menu-move")
                     .relative()
                     .justify_between()
                     .on_hover(cx.listener(|this, inside: &bool, _, cx| {
@@ -228,10 +239,12 @@ impl Root {
                     .when(submenu, |this| {
                         this.child(
                             div()
+                                .occlude()
                                 .absolute()
                                 .left(gpui::relative(1.))
                                 .top(px(-9.))
                                 .ml(px(8.))
+                                .child(submenu_bounds(beside.clone()))
                                 .rounded(px(8.))
                                 .bg(color("--background-surface-higher"))
                                 .border_1()
@@ -342,8 +355,9 @@ impl Root {
                             .anchor(gpui::Anchor::TopLeft)
                             .position(open.at)
                             .snap_to_window_with_margin(px(8.))
-                            .child(super::keyboard::outside(
+                            .child(super::keyboard::outside_both(
                                 frame,
+                                beside,
                                 super::keyboard::Layer::FolderMenu,
                                 cx,
                             )),
