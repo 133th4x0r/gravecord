@@ -422,7 +422,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | LoginWithQR | Equicord | nexpid | Scans or pastes a Discord Remote Auth login QR image and approves logging in another device with hold-to-confirm verification. |
 | MarkdownTables | Equicord | kiniyaku | Renders GitHub-Flavored Markdown and loose pipe tables natively inside messages with a Table/Raw toggle. |
 | MediaPlaybackSpeed | Equicord | D3SOX | Configures default playback speeds and cycles playback rates on voice messages, videos, and audio attachments. |
-| MemberCount | Vencord | V, Commandtechno, Apexo | Shows online, total and in-voice member counts in the member list and server tooltip. |
+| MemberCount | Vencord | V, Commandtechno, Apexo | Shows online, total and in-voice member counts in the member list and server tooltip, and the server's details in the tooltip. |
 | MentionAvatars | Vencord | V, SerStars | Shows user avatars and role icons inside inline chat mentions. |
 | MessageBurst | Equicord | port | Edits your previous message to merge consecutive messages sent within a short time window. |
 | MessageClickActions | Vencord | V, Key, ZcraftElite, omaw | Double-click to edit or reply, and other click and key actions on messages. On by default. |

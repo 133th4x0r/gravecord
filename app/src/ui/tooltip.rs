@@ -1823,6 +1823,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_tooltip_of_the_server_list_stays_in_the_window() {
+        let viewport = size(px(1280.), px(720.));
+        let body = size(px(170.), px(170.));
+        for (y, top) in [(8., 8.), (300., 235.), (664., 542.)] {
+            let icon = Bounds::new(point(px(16.), px(y)), size(px(40.), px(40.)));
+            let origin = place(icon, body, Side::Right, px(12.), viewport);
+            assert_eq!(origin, point(px(68.), px(top)));
+        }
+    }
+
+    #[test]
     fn a_tooltip_at_the_window_edge_slides_in() {
         let viewport = size(px(300.), px(720.));
         let target = Bounds::new(point(px(280.), px(10.)), size(px(20.), px(20.)));

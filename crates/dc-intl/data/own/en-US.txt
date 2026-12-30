@@ -640,6 +640,7 @@ server.errors = Errors: {list}
 confirm.nitro-link = You are trying to send/edit a message that contains a FakeNitro emoji or sticker, however you do not have permissions to embed links in the current channel. Are you sure you want to send this message? Your FakeNitro items will appear as a link only.
 confirm.nitro-file = You cannot send this message because it contains an animated FakeNitro sticker, and you do not have permissions to attach files in the current channel. Please remove the sticker to proceed.
 plugin.guild = Guild
+plugin.server-joined = Joined on {date}
 
 # Listen Along and the Spotify card
 listen.no-device = No active Spotify device found — open Spotify and try again.
@@ -2259,6 +2260,8 @@ plugin.member-count.member-list = In the member list
 plugin.member-count.member-list-about = Show member count in the member list.
 plugin.member-count.voice-activity = Voice activity
 plugin.member-count.voice-activity-about = Show voice activity with member count in the member list.
+plugin.member-count.server-details = Server details in the tooltip
+plugin.member-count.server-details-about = Show when the server was created and joined, its channels, roles, Boosts and language on the server tooltip.
 plugin.mention-avatars = Shows user avatars and role icons inside mentions
 plugin.mention-avatars.show-at-symbol = Show @ Symbol
 plugin.mention-avatars.show-at-symbol-about = Whether the the @ symbol should be displayed on user mentions

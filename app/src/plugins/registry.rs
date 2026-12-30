@@ -7325,6 +7325,12 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Show voice activity with member count in the member list.",
                 kind: Kind::Switch { default: true },
             },
+            Setting {
+                key: "serverDetails",
+                label: "Server details in the tooltip",
+                description: "Show when the server was created and joined, its channels, roles, Boosts and language on the server tooltip.",
+                kind: Kind::Switch { default: true },
+            },
         ],
     },
     Def {

@@ -615,6 +615,7 @@ server.errors = Hatalar: {list}
 confirm.nitro-link = FakeNitro emojisi veya çıkartması içeren bir mesaj gönderiyor ya da düzenliyorsun ama bu kanalda bağlantı yerleştirme iznin yok. Bu mesajı göndermek istediğinden emin misin? FakeNitro öğelerin sadece bağlantı olarak görünür.
 confirm.nitro-file = Bu mesajı gönderemezsin çünkü hareketli bir FakeNitro çıkartması içeriyor ve bu kanalda dosya ekleme iznin yok. Devam etmek için lütfen çıkartmayı kaldır.
 plugin.guild = Sunucu
+plugin.server-joined = {date} tarihinde katıldın
 
 # Official messages that the official Turkish catalog has only in English.
 JO5lXN = Ses ve Görüntü Ayarlarını Aç
@@ -2540,6 +2541,8 @@ plugin.member-count.member-list = Üye listesinde
 plugin.member-count.member-list-about = Üye sayısını üye listesinde göster.
 plugin.member-count.voice-activity = Ses etkinliği
 plugin.member-count.voice-activity-about = Üye listesinde üye sayısıyla birlikte ses etkinliğini göster.
+plugin.member-count.server-details = İpucunda sunucu ayrıntıları
+plugin.member-count.server-details-about = Sunucunun ne zaman kurulduğunu, ne zaman katıldığını, kanallarını, rollerini, Takviyelerini ve dilini sunucu ipucunda göster.
 plugin.mention-avatars = Bahsetmelerin içinde kullanıcı avatarlarını ve rol simgelerini gösterir
 plugin.mention-avatars.show-at-symbol = @ işaretini göster
 plugin.mention-avatars.show-at-symbol-about = Kullanıcı bahsetmelerinde @ işareti gösterilsin mi
