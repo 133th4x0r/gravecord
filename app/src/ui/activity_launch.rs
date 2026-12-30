@@ -222,6 +222,13 @@ impl Activities {
         self.launching.is_some()
     }
 
+    /// Whether the launch that is not answered yet is of `app` in `channel` (`getLaunchState`).
+    pub(super) fn is_launching_in(&self, channel: Id, app: &str) -> bool {
+        self.launching
+            .as_ref()
+            .is_some_and(|launching| launching.app == app && launching.channel == channel)
+    }
+
     /// The page could not be created: say so.
     pub(super) fn host_failed(&mut self, why: &str) {
         self.dialog = Some(Dialog::Failed {

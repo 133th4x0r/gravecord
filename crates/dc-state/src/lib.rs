@@ -5473,6 +5473,7 @@ impl Stores {
             known.extra.components = components::parse(&data["components"]);
             known.extra.has_components = !known.extra.components.is_empty();
         }
+        known.extra.update_activity(data);
         // A poll's results arrive finalized in the update that ends it.
         if data["poll"].is_object() {
             self.poll_update(channel, message, &data["poll"]);
@@ -8479,6 +8480,50 @@ mod tests {
         );
         stores.dispatch("MESSAGE_CREATE", &message("5", "x"));
         assert!(stores.typing_users(23, Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn a_launched_activity_stays_with_its_message() {
+        let mut launch = message("5", "");
+        launch["type"] = json!(20);
+        launch["activity_instance"] = json!({"id": "i-1"});
+        launch["application"] = json!({"id": "880", "name": "Card Table", "icon": "abc",
+            "content_classification": {"discord_classifications": 8}});
+        let mut stores = Stores::default();
+        stores.dispatch("MESSAGE_CREATE", &launch);
+        let known = |stores: &Stores| stores.messages[&23][0].extra.clone();
+        let extra = known(&stores);
+        assert!(extra.activity_instance);
+        assert_eq!(extra.application, Some((880, "Card Table".into())));
+        assert_eq!(extra.application_icon.as_deref(), Some("abc"));
+        assert_eq!(extra.application_classification, Some(8));
+
+        // An update that says nothing of it changes nothing of it, another application's name counts.
+        let mut update = json!({"id": "5", "channel_id": "23", "embeds": []});
+        stores.dispatch("MESSAGE_UPDATE", &update);
+        assert_eq!(known(&stores), extra);
+        update["application"] = json!({"id": "880", "name": "Card Table 2"});
+        stores.dispatch("MESSAGE_UPDATE", &update);
+        let updated = known(&stores);
+        assert_eq!(updated.application, Some((880, "Card Table 2".into())));
+        assert!(updated.activity_instance && updated.application_icon.is_none());
+
+        // The answer to a deferred command brings the activity in an update.
+        stores.dispatch("MESSAGE_CREATE", &message("6", ""));
+        assert!(!stores.messages[&23][1].extra.activity_instance);
+        launch["id"] = json!("6");
+        stores.dispatch("MESSAGE_UPDATE", &launch);
+        assert_eq!(stores.messages[&23][1].extra.application, extra.application);
+        assert!(stores.messages[&23][1].extra.activity_instance);
+    }
+
+    #[test]
+    fn a_plain_message_allocates_nothing_for_an_activity() {
+        let mut stores = Stores::default();
+        stores.dispatch("MESSAGE_CREATE", &message("5", "plain"));
+        let update = json!({"id": "5", "channel_id": "23", "activity_instance": null, "activity": null});
+        stores.dispatch("MESSAGE_UPDATE", &update);
+        assert!(stores.messages[&23][0].extra.allocated_fields().is_none());
     }
 
     #[test]

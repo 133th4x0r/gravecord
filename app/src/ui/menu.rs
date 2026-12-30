@@ -415,7 +415,7 @@ pub(super) struct SavedState {
     pub delete_other: bool,
     /// A type nobody wrote, as the new name of a thread: no Edit.
     pub no_edit: bool,
-    /// A type that cannot be forwarded.
+    /// A type that cannot be forwarded, or a launched activity's message (module 843626 `activityInstance == null`).
     pub no_forward: bool,
     /// A type that cannot be deleted, not by its author either.
     pub no_delete: bool,
@@ -1662,8 +1662,10 @@ impl Root {
             }),
             no_edit: found
                 .is_some_and(|known| !super::hover_bar::USER_MESSAGE.contains(&known.kind)),
-            no_forward: found
-                .is_some_and(|known| !super::hover_bar::FORWARDABLE.contains(&known.kind)),
+            no_forward: found.is_some_and(|known| {
+                !super::hover_bar::FORWARDABLE.contains(&known.kind)
+                    || known.extra.activity_instance
+            }),
             no_delete: found
                 .is_some_and(|known| super::hover_bar::UNDELETABLE.contains(&known.kind)),
             developer: self.pref_on("developer_mode", false),

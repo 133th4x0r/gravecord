@@ -316,7 +316,7 @@ impl Root {
     }
 
     /// The application record a collection or the activity shelf holds for this app.
-    fn launcher_application(&self, id: &str) -> Option<Value> {
+    pub(super) fn launcher_application(&self, id: &str) -> Option<Value> {
         self.collected_application(id)
             .or_else(|| self.shelved_application(id))
     }
