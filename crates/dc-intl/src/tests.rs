@@ -820,7 +820,7 @@ fn own_messages_have_the_form_of_the_official_ones() {
 }
 
 /// The own messages of a language: every one in Turkish, none that English lacks, each with the values and tags of the
-/// English one.
+/// English one, and with its plural forms.
 #[test]
 fn own_messages_say_the_same_in_every_language() {
     fn names(nodes: &[Node], out: &mut std::collections::BTreeSet<String>) {
@@ -831,7 +831,9 @@ fn own_messages_say_the_same_in_every_language() {
                     out.insert(name.to_string());
                 }
                 Node::Select(name, options) | Node::Plural { name, options, .. } => {
-                    out.insert(name.to_string());
+                    let mut forms: Vec<&str> = options.iter().map(|(form, _)| &**form).collect();
+                    forms.sort_unstable();
+                    out.insert(format!("{name}: {}", forms.join(", ")));
                     options.iter().for_each(|(_, nodes)| names(nodes, out));
                 }
                 Node::Tag { name, children, .. } => {
@@ -861,8 +863,14 @@ fn own_messages_say_the_same_in_every_language() {
                 _ => {}
             }
         }
-        catalog.each_message(|key, _| {
-            if !english.contains_key(key) {
+        catalog.each_message(|key, message| {
+            if own::official(key) {
+                match en_us().get(key) {
+                    Some(english) if of(message) == of(english) => {}
+                    Some(_) => wrong.push(format!("{locale} {key}: other values or tags")),
+                    None => wrong.push(format!("{locale} {key}: no official message")),
+                }
+            } else if !english.contains_key(key) {
                 wrong.push(format!("{locale} {key}: not in English"));
             }
         });
@@ -891,6 +899,10 @@ fn own_messages_stand_beside_the_official_ones() {
     assert_eq!((locale, message.text.as_deref()), ("tr", Some("Başlatılıyor…")));
     let (locale, _, message) = entry_in("de", None, "splash.starting").unwrap();
     assert_eq!((locale, message.text.as_deref()), (DEFAULT_LOCALE, Some("Starting…")));
+    // An official message its language lacks, by its text and by its key.
+    assert_eq!(resolve("View Poll", "tr", None), Resolved::One("Anketi Görüntüle"));
+    let (locale, _, message) = entry_in("tr", None, "ufIDIx").unwrap();
+    assert_eq!((locale, message.text.as_deref()), ("tr", Some("Kazanan yanıt")));
     // A text an official message reads as well is found by its key alone.
     assert_eq!(en_us_text("gravecord.open"), Some("Open"));
     assert!(keys_of("Open").all(|key| !key.contains('.')));

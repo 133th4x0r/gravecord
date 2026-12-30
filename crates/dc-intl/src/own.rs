@@ -2,11 +2,13 @@
 //! script turns each into the catalogs' JSON form, so that one lookup reads both.
 //!
 //! A line is `key = message`, a line that starts with `#` a remark. A key has a dot in it (`update.checking`), which
-//! no official key does. In a message:
+//! no official key does. A language may have official keys too, for messages its official catalog has only in English;
+//! they count while that is so. In a message:
 //! - `{name}` is a value, `{name, number}` a number;
 //! - `{count, plural, one {# file} other {# files}}` counts, with `#` for the number;
 //! - `{kind, select, a {...} other {...}}` chooses by a value;
-//! - `<b>...</b>` is a rich-text tag, named `$b` as in the official messages;
+//! - `<b>...</b>` is a rich-text tag, named `$b` as in the official messages, and one with a capital in its name
+//!   (`<userHook>...</userHook>`) is named as written;
 //! - `\n` is a line break, and a backslash before `{`, `}`, `<`, `#` or `\` writes that character.
 
 use std::fmt::Write as _;
@@ -23,12 +25,18 @@ pub fn read(file: &str) -> Result<Vec<(&str, &str)>, String> {
             line.split_once(" = ").ok_or_else(|| format!("line {}: no \" = \" in {line:?}", index + 1))?;
         let key = key.trim();
         let plain = |ch: char| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-');
-        if !key.contains('.') || !key.chars().all(plain) {
-            return Err(format!("line {}: {key:?} is not a key with a dot", index + 1));
+        let own = key.contains('.') && key.chars().all(plain);
+        if !own && !official(key) {
+            return Err(format!("line {}: {key:?} is neither a key with a dot nor an official one", index + 1));
         }
         messages.push((key, message.trim()));
     }
     Ok(messages)
+}
+
+/// Whether `key` has the form of an official one: six characters of base64.
+pub fn official(key: &str) -> bool {
+    key.len() == 6 && key.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/'))
 }
 
 /// The text of a message without values and tags.
@@ -52,6 +60,11 @@ pub fn json(message: &str) -> Result<String, String> {
     reader.nodes(false, &mut out)?;
     reader.end()?;
     Ok(out)
+}
+
+/// A tag's name in the catalogs.
+fn tag(name: &str) -> String {
+    if name.contains(|ch: char| ch.is_ascii_uppercase()) { name.to_owned() } else { format!("${name}") }
 }
 
 /// `text` as a JSON string.
@@ -183,7 +196,7 @@ impl<'a> Reader<'a> {
                 Some(Piece::Pound) => nodes.push("[7]".to_owned()),
                 Some(Piece::Value) => nodes.push(self.value()?),
                 Some(Piece::Tag(name)) => {
-                    let mut node = format!("[8,{},", quoted(&format!("${name}")));
+                    let mut node = format!("[8,{},", quoted(&tag(&name)));
                     self.nodes(counting, &mut node)?;
                     self.expect(&format!("</{name}>"))?;
                     node.push(']');
