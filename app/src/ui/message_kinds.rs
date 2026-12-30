@@ -593,7 +593,7 @@ impl Root {
                         this.opacity(0.)
                             .group_hover(system_row_group(message.id), |style| style.opacity(1.))
                     })
-                    .child(header_time(message.local_time(), chrono::Local::now())),
+                    .child(header_time(message.local_time(), dc_state::local_time::local_now())),
             )
             .into_any_element()
     }

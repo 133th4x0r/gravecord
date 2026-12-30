@@ -3,6 +3,7 @@
 //! and Delete Webhook behind a confirmation. Edits save through the notice (`PATCH /webhooks/{id}`).
 //! Measured in `design/dom/settings/guild-webhooks-darker-cozy.json` and `guild-webhook-open-darker-cozy.json`.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
@@ -57,7 +58,7 @@ fn created_on(id: &str) -> String {
             chrono::DateTime::from_timestamp_millis((id >> 22) as i64 + 1_420_070_400_000)
         })
         .map(|time| {
-            super::timestamps::date_words(time.with_timezone(&chrono::Local).date_naive(), "yMMMd")
+            super::timestamps::date_words(time.to_local().date_naive(), "yMMMd")
         })
         .unwrap_or_default()
 }

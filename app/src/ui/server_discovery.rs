@@ -9,6 +9,7 @@
 //! Not drawn: the removed-from-Discovery header (`n1LDQM`), which the fixture cannot reach, and the activity-health
 //! dialog behind "Click here for more details" (module 247920).
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::ui::settings::client_theme::solid;
@@ -576,7 +577,7 @@ pub(super) fn grouped(value: u64) -> String {
 
 /// `moment(...).format("LL")`: "January 2, 2027" in en-US.
 fn long_date(at: chrono::DateTime<chrono::Utc>) -> String {
-    super::timestamps::date_words(at.with_timezone(&chrono::Local).date_naive(), "yMMMMd")
+    super::timestamps::date_words(at.to_local().date_naive(), "yMMMMd")
 }
 
 /// The six rows of `AP`, in the order the bundle lists them.

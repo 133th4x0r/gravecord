@@ -6,6 +6,7 @@
 //! Activity cards follow module 506326: a played game shows its icon, name, the time since (`aJ` over the entry's
 //! snowflake) and "New Player" on a first session; a listening session shows the track's art, title and artist.
 
+use dc_state::local_time::ToLocal as _;
 use super::friends::{RELATIONSHIP_FRIEND, RELATIONSHIP_INCOMING, RELATIONSHIP_OUTGOING};
 use super::profile_editor::save::{PersonalSection, WidgetData, parse_widgets};
 use super::profile_editor::widgets::widget_data_title;
@@ -303,7 +304,7 @@ fn profile_route(user: Id, guild: Option<Id>) -> String {
 pub(in crate::ui) fn profile_date(value: &str) -> Option<String> {
     let local = chrono::DateTime::parse_from_rfc3339(value)
         .ok()
-        .map(|date| date.with_timezone(&chrono::Local).date_naive())
+        .map(|date| date.to_local().date_naive())
         .or_else(|| {
             chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
                 .ok()

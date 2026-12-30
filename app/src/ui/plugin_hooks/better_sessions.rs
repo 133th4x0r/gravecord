@@ -3,6 +3,7 @@
 //! the system's colour with the app's badge, and the exact time in a tip. A session not seen before is told in a
 //! notification that stays, looked for once at the start and every `checkInterval` minutes with `backgroundCheck`.
 
+use dc_state::local_time::ToLocal as _;
 use super::super::settings::client_theme;
 use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, color, editor_style, icon, modal};
@@ -127,7 +128,7 @@ fn new_session_text(session: &Value) -> String {
 fn exact_time(raw: &str) -> Option<String> {
     let time = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
     Some(
-        time.with_timezone(&chrono::Local)
+        time.to_local()
             .format("%-m/%-d/%Y, %-I:%M:%S %p")
             .to_string(),
     )

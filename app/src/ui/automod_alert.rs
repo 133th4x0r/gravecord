@@ -19,6 +19,7 @@
 //!   then the resolved reason (`Oj` of module 233444, Mark as resolved while none), which opens "What happened?"
 //!   (module 580812).
 //!
+use dc_state::local_time::ToLocal as _;
 use super::chat_notices::{Alert, AlertButton, Content, Then};
 use super::modal::Tone;
 use super::{Root, color, icon};
@@ -368,7 +369,7 @@ impl Root {
         let content = fields.raid_datetime.map(|at| {
             // `toLocaleString(currentLocale, yc)` with `yc` of module 903093: `{month: "numeric", day: "numeric",
             // hour: "numeric", minute: "2-digit"}`, in en-US "11/19, 2:51 AM".
-            let local = at.with_timezone(&chrono::Local);
+            let local = at.to_local();
             let date_time = local.format("%-m/%-d, %-I:%M %p").to_string();
             div()
                 .text_size(px(16.))
@@ -886,8 +887,8 @@ impl Root {
             .get(if animated { AVATAR_ANIMATED } else { AVATAR })
             .or_else(|| self.images.get(AVATAR))
             .cloned();
-        let local = message.timestamp.with_timezone(&chrono::Local);
-        let time = super::header_time(local, chrono::Local::now());
+        let local = message.timestamp.to_local();
+        let time = super::header_time(local, dc_state::local_time::local_now());
         let alert_msg_id = message.id;
         let alert_channel = message.channel_id;
         let alert_guild = self.guild_of_channel(alert_channel);

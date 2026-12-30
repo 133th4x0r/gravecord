@@ -2,6 +2,7 @@
 //! tracks unanswered DMs, renders the server-rail indicator & DM row badge,
 //! and opens the ghosted conversations modal.
 
+use dc_state::local_time::ToLocal as _;
 use super::super::motion::Transitions as _;
 use super::super::tooltip::{Body, Tip};
 use super::super::{Root, color, icon, modal};
@@ -320,7 +321,7 @@ impl Root {
                 .messages
                 .get(&id)
                 .and_then(|messages| messages.last())
-                .map(|message| message_date(&message.timestamp.with_timezone(&chrono::Local)));
+                .map(|message| message_date(&message.timestamp.to_local()));
             Some(
                 div()
                     .id(SharedString::from(format!("ghosted-row-{id}")))

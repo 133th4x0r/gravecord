@@ -186,10 +186,7 @@ pub(crate) fn version_subtitle(version: &Version, tester: bool, build_date: &str
 
 /// "Last checked at 18:30." in local time.
 fn checked_at(seconds: u64) -> String {
-    use chrono::TimeZone as _;
-    chrono::Local
-        .timestamp_opt(seconds as i64, 0)
-        .single()
+    dc_state::local_time::local_ms(seconds as i64 * 1000)
         .map(|time| dc_intl::msg!("update.checked-at", time = time.format("%H:%M")))
         .unwrap_or_default()
 }

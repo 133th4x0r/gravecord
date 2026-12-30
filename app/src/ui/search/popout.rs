@@ -7,7 +7,7 @@ use super::tokens::{self, Filter, Token};
 use super::*;
 use crate::ui::guild_events::pickers;
 use crate::ui::search_filters::{SEARCH_START, author_icon, calendar_month, has_icon};
-use chrono::{Local, Months, NaiveDate};
+use chrono::{Months, NaiveDate};
 use dc_state::PrivateChannel;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -698,7 +698,7 @@ impl Root {
     }
 
     fn search_calendar(&self, month: Option<NaiveDate>, cx: &mut Context<Self>) -> AnyElement {
-        let today = Local::now().date_naive();
+        let today = dc_state::local_time::local_now().date_naive();
         pickers::calendar(
             month.unwrap_or_else(|| calendar_month(today, today)),
             today,

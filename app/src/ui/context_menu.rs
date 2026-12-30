@@ -4,6 +4,7 @@
 //! `member-other-context`, `member-self-context`, `message-user-*-context`); which entries show for the account is
 //! decided by `*_items`, from plain facts, so the rules are unit tested.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::net::Request;
 use crate::parity::Parity;
@@ -5592,7 +5593,7 @@ impl Root {
                         dc_intl::t!(
                             "j7h4AJ",
                             endTime = end
-                                .with_timezone(&chrono::Local)
+                                .to_local()
                                 .format("%-m/%-d, %-I:%M %p")
                                 .to_string()
                         )

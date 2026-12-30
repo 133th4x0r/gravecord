@@ -18,7 +18,7 @@ use super::{
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use dc_state::scheduled_events::ScheduledEvent;
 use dc_state::{
     ChannelKind, Id, permissions,
@@ -242,7 +242,7 @@ pub(super) fn now() -> NaiveDateTime {
     {
         return fixed;
     }
-    Local::now().naive_local()
+    dc_state::local_time::local_now().naive_local()
 }
 
 /// A text field: the field style of the official forms, 16px text on a 20px line (the description's is 21).

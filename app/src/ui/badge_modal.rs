@@ -1,6 +1,7 @@
 //! The badge directory modal (module 319842) and what it reads: the catalog of a user's badges,
 //! `GET /users/{id}/badges` (`USER_BADGES`, module 682618 `RS`; `@me` for the signed-in user).
 
+use dc_state::local_time::ToLocal as _;
 use super::tooltip::{Body, Side, Tip};
 use super::{Root, avatar_source, color, icon};
 use crate::net::Request;
@@ -170,7 +171,7 @@ pub(super) fn badge_description(body: &Value, id: &str, description: &str) -> St
             .as_str()
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|date| {
-                super::timestamps::date_words(date.with_timezone(&chrono::Local).date_naive(), "yMMMd")
+                super::timestamps::date_words(date.to_local().date_naive(), "yMMMd")
             })
     };
     let with_date = |key: &'static str, date: String| {
@@ -276,7 +277,7 @@ fn obtained_at(badge: &Value) -> Option<&str> {
 /// `M/D/YY` of an ISO time in the local zone, the `date` `short` format of the en-US strings.
 fn short_date(iso: &str) -> Option<String> {
     let time = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
-    let local = time.with_timezone(&chrono::Local);
+    let local = time.to_local();
     Some(super::timestamps::date_words(local.date_naive(), "yyMd"))
 }
 

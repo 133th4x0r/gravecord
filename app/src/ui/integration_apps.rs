@@ -5,6 +5,7 @@
 //! result. Not drawn: the Commands tag (it needs the app's command index), the premium ticket, and the app's own page
 //! behind Manage.
 
+use dc_state::local_time::ToLocal as _;
 use super::{Root, color, icon};
 use crate::ui::settings::client_theme::solid;
 use dc_state::Id;
@@ -210,7 +211,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                super::timestamps::date_words(at.with_timezone(&chrono::Local).date_naive(), "yMMMd")
+                super::timestamps::date_words(at.to_local().date_naive(), "yMMMd")
             })
         });
         let detail = added.map(|date| match &app.user {
@@ -398,7 +399,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                super::timestamps::date_words(at.with_timezone(&chrono::Local).date_naive(), "yMMMd")
+                super::timestamps::date_words(at.to_local().date_naive(), "yMMMd")
             })
         });
         let mut details: Vec<(&'static str, String)> = Vec::new();

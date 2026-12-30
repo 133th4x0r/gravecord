@@ -944,7 +944,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))
-                                    .child(header_time(message.local_time(), chrono::Local::now())),
+                                    .child(header_time(message.local_time(), dc_state::local_time::local_now())),
                             ),
                     )
                     .child(self.content(message)),

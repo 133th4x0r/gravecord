@@ -2,6 +2,7 @@
 //! server mutes, cameras, streams, activities and soundboard sounds of the call this account is in, until the app
 //! closes, and shows them in a dialog from the title bar and from a voice channel's menu.
 
+use dc_state::local_time::ToLocal as _;
 use super::super::emoji_popout::Kind as Emoji;
 use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, avatar_source, color, icon, modal};
@@ -80,7 +81,7 @@ fn now_ms() -> i64 {
 fn local(ms: i64) -> chrono::DateTime<chrono::Local> {
     chrono::DateTime::from_timestamp_millis(ms)
         .unwrap_or_default()
-        .with_timezone(&chrono::Local)
+        .to_local()
 }
 
 fn id_of(value: &Value) -> Option<Id> {

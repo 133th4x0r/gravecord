@@ -7,6 +7,7 @@
 //! labels of AutoMod's enums.
 //! Measured in `design/dom/settings/guild-audit-darker-cozy.json`, `-actions-`, `-users-`, `-expanded-`.
 
+use dc_state::local_time::ToLocal as _;
 use super::audit_spec::{
     ACTION_FILTERS, ADDED_FLAGS, CHANGE_RULES, HIDDEN_CHANGES, LOCALES, MESSAGES, PERMISSIONS,
     REASON, REMOVED_FLAGS, Rule, TITLES, action,
@@ -610,8 +611,7 @@ impl Entry {
 
 /// Calendar words (`moment().calendar()`).
 fn calendar(ms: i64, now: chrono::DateTime<chrono::Local>) -> String {
-    use chrono::TimeZone;
-    let Some(local) = chrono::Local.timestamp_millis_opt(ms).single() else {
+    let Some(local) = dc_state::local_time::local_ms(ms) else {
         return String::new();
     };
     let days = (local.date_naive() - now.date_naive()).num_days();
@@ -1644,7 +1644,7 @@ impl Root {
             }),
             "scheduled_start_time" | "scheduled_end_time" => map_both(&|value| {
                 let time = chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
-                let time = time.with_timezone(&chrono::Local);
+                let time = time.to_local();
                 Some(format!(
                     "{} {}",
                     super::timestamps::date_words(time.date_naive(), "yMMMMEEEEd"),
@@ -1878,7 +1878,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let can_open = has_details(entry);
-        let now = chrono::Local::now();
+        let now = dc_state::local_time::local_now();
         let (start, end) = (calendar(entry.start_ms, now), calendar(entry.end_ms, now));
         let time = if start == end {
             start

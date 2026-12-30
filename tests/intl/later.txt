@@ -200,6 +200,7 @@ ui/guild_menu.rs
 ui/guild_theme_nux.rs
 ui/hover_bar.rs
 ui/icymi.rs
+ui/image_cache.rs
 ui/image_crop.rs
 ui/inbox.rs
 ui/invite_accept.rs
@@ -213,6 +214,7 @@ ui/member_filters.rs
 ui/member_onboarding.rs
 ui/member_safety.rs
 ui/members_table/window_tests.rs
+ui/memory_trim.rs
 ui/menu.rs
 ui/message_kinds.rs
 ui/message_requests.rs
