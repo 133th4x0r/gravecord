@@ -237,6 +237,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "LastActive" => &[Chat, Utility],
         "LastOnline" => &[Activity, Friends, Servers],
         "LimitlessScreenshare" => &[Utility, Voice],
+        "LimitMiddleClickPaste" => &[Utility],
         "LoadingQuotes" => &[Appearance, Fun, Customisation],
         "LoginWithQR" => &[Utility],
         "MarkdownTables" => &[Chat, Appearance],

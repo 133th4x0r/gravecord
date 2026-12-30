@@ -1164,7 +1164,7 @@ impl Root {
             let root = self.weak.clone();
             element = element.on_link_aux_click(marks, move |piece, _, cx| {
                 if let Some(Some((url, label))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                    let _ = root.update(cx, |this, cx| this.middle_follow_link(&url, &label, cx));
                     cx.stop_propagation();
                 }
             });

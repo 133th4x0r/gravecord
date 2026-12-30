@@ -255,11 +255,28 @@ impl Root {
         }
         let dismiss = translation.dismiss;
         let root = cx.weak_entity();
+        // The icon is the first piece.
+        let anchors: Vec<Option<(String, String)>> = std::iter::once(None)
+            .chain(
+                links
+                    .iter()
+                    .zip(&covered)
+                    .map(|(link, spoiler)| link.clone().filter(|_| spoiler.is_none())),
+            )
+            .collect();
+        let marks = anchors.iter().map(Option::is_some).collect();
+        let middle = root.clone();
         div()
             .mt(px(size / 2.))
             .child(
                 crate::inline::inline(pieces, px(line))
                     .direction(crate::inline::Direction::AutoLeft)
+                    .on_link_aux_click(marks, move |piece, _, cx| {
+                        if let Some(Some((url, label))) = anchors.get(piece).cloned() {
+                            let _ = middle
+                                .update(cx, |this, cx| this.middle_follow_link(&url, &label, cx));
+                        }
+                    })
                     .on_piece_click(
                         move |piece, _, cx| {
                             if piece == dismiss_at {

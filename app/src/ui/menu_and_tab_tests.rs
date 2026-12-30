@@ -1,5 +1,5 @@
 //! What a click on a row does besides opening it: the mute row of a context menu mutes by itself, and the middle
-//! button opens a channel, conversation or server in a tab behind the open one.
+//! button opens a channel, conversation or server in a tab behind the open one, and the links and pictures of a message.
 
 use crate::net::request_channel;
 use crate::ui::Root;
@@ -28,7 +28,7 @@ fn run(test: impl FnOnce(&Entity<Root>, &mut VisualTestContext) + Send + 'static
                 json!({
                     "id": id.to_string(),
                     "properties": {"name": format!("s{id}"), "owner_id": "2"},
-                    "roles": [{"id": id.to_string(), "name": "@everyone", "permissions": "3072"}],
+                    "roles": [{"id": id.to_string(), "name": "@everyone", "permissions": "68608"}],
                     "channels": [
                         {"id": (id + 1).to_string(), "type": 0, "name": "general", "position": 0},
                         {"id": (id + 2).to_string(), "type": 0, "name": "second", "position": 1},
@@ -136,4 +136,103 @@ fn a_middle_click_opens_a_tab_behind_the_open_one() {
         let (_, guild, channel) = tabs(cx);
         assert_eq!((guild, channel), (Some(GUILD), Some(GENERAL)));
     });
+}
+
+/// Where the first `id` on screen is drawn: left, top, width and height.
+fn drawn(root: &Entity<Root>, cx: &mut VisualTestContext, id: &str) -> [f32; 4] {
+    crate::parity::clear();
+    // Everything is drawn again: a part that has not changed is taken from the last frame and leaves no probe.
+    root.update(cx, |_, cx| cx.notify());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let probes = crate::parity::probes();
+    crate::parity::locate(id).unwrap_or_else(|| {
+        let ids: Vec<_> = probes.iter().map(|probe| probe.0.as_str()).collect();
+        let (rows, top) = root.read_with(cx, |root, _| {
+            let top = root.list.logical_scroll_top();
+            (root.rows.len(), (top.item_ix, top.offset_in_item))
+        });
+        panic!("{id} is not drawn, only {ids:?}; {rows} rows from {top:?}")
+    })
+}
+
+/// A window whose chat holds one message with `content`, `embeds` and `attachments`. A middle click at `offset` from the
+/// left middle of the part drawn as `id` opens `url`, unless MiddleClickTweaks stops it for `scope`.
+fn opens_with_the_middle_button(
+    [content, url, scope, id]: [&'static str; 4],
+    [embeds, attachments]: [serde_json::Value; 2],
+    offset: [f32; 2],
+) {
+    run(move |root, cx| {
+        root.update(cx, |root, cx| {
+            let message = json!([{
+                "id": "1000", "channel_id": SECOND.to_string(), "type": 0, "content": content,
+                "timestamp": "2026-01-01T00:00:00Z",
+                "author": {"id": "3", "username": "other"},
+                "attachments": attachments, "embeds": embeds, "mentions": [], "mention_roles": [],
+            }]);
+            // The page comes after the channel is open: opening one drops the messages whose links have run out.
+            root.select(GUILD, Some(SECOND));
+            root.stores.load_messages(SECOND, &message);
+            root.rebuild_rows();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let [x, y, _, height] = drawn(root, cx, id);
+        let at = point(px(x + offset[0]), px(y + height / 2. + offset[1]));
+        for (stopped, opened) in [
+            (scope, None),
+            (if scope == "links" { "media" } else { "links" }, Some(url)),
+        ] {
+            crate::plugins::update_on_this_thread(|state| {
+                state.master = true;
+                state.set_enabled("LimitMiddleClickPaste", true);
+                state.set_value("LimitMiddleClickPaste", "openScope", &json!(stopped));
+            });
+            middle_click(cx, at);
+            assert_eq!(cx.opened_url().as_deref(), opened, "{url} with {stopped}");
+        }
+        root.read_with(cx, |root, _| assert!(root.leaving.is_none()));
+    });
+}
+
+#[test]
+fn a_middle_click_opens_a_link_in_a_message() {
+    const LINK: &str = "https://example.org/page";
+    opens_with_the_middle_button(
+        [LINK, LINK, "links", "message-text"],
+        [json!([]), json!([])],
+        [20., 0.],
+    );
+}
+
+#[test]
+fn a_middle_click_opens_the_title_of_an_embed() {
+    const TITLE: &str = "https://example.org/embed";
+    let embed = json!([{"type": "rich", "title": "A long enough title", "url": TITLE}]);
+    opens_with_the_middle_button(["", TITLE, "links", "embed"], [embed, json!([])], [40., 0.]);
+}
+
+#[test]
+fn a_middle_click_opens_a_file_of_a_message() {
+    const FILE: &str = "https://cdn.discordapp.com/attachments/102/2/notes.xyz";
+    let file = json!([{"id": "2", "filename": "notes.xyz", "size": 10, "url": FILE,
+        "proxy_url": FILE}]);
+    opens_with_the_middle_button(
+        ["", FILE, "links", "attachment-file-name"],
+        [json!([]), file],
+        [10., 0.],
+    );
+}
+
+#[test]
+fn a_middle_click_opens_a_picture_of_a_message() {
+    const PICTURE: &str = "https://cdn.discordapp.com/attachments/102/1/picture.png";
+    let picture = json!([{"id": "1", "filename": "picture.png", "size": 10, "url": PICTURE,
+        "proxy_url": PICTURE, "content_type": "image/png", "width": 300, "height": 200}]);
+    opens_with_the_middle_button(
+        ["a picture", PICTURE, "media", "message-text"],
+        [json!([]), picture],
+        [60., 90.],
+    );
 }

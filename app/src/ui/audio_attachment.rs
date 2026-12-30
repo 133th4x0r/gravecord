@@ -676,8 +676,12 @@ impl Root {
                     .items_start()
                     .px(px(8.))
                     .child(
-                        div()
-                            .id(("audio-name", salt))
+                        self.middle_click_link(
+                            div().id(("audio-name", salt)),
+                            attachment.url.as_str(),
+                            attachment.filename.as_str(),
+                            cx,
+                        )
                             .text_size(px(16.))
                             .line_height(px(16.))
                             .text_color(color("--text-link"))

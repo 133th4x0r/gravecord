@@ -9091,8 +9091,6 @@ impl Root {
 
     /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
     fn rebuild_rows_only(&mut self) {
-        // Other rows: a link the pointer was last found over may be gone (`inline::middle_press_on_link`).
-        crate::inline::forget_link_under_pointer();
         self.request_invites();
         self.request_coded_links();
         self.request_gift_codes();
@@ -17081,10 +17079,10 @@ impl Root {
                 } else if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| {
                         this.in_view(view, |this| {
-                            if event {
+                            if !event {
+                                this.middle_follow_link(&url, &label, cx);
+                            } else if links::middle_click_opens(links::Anchor::Link) {
                                 this.follow_untrusted_link(&url, cx);
-                            } else {
-                                this.follow_link(&url, &label, cx);
                             }
                         });
                     });

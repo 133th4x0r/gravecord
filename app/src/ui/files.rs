@@ -490,11 +490,15 @@ impl Root {
                     .flex()
                     .flex_col()
                     .child(
-                        div()
-                            .id(SharedString::from(format!(
+                        self.middle_click_link(
+                            div().id(SharedString::from(format!(
                                 "file-card-name-{}",
                                 attachment.id
-                            )))
+                            ))),
+                            attachment.url.as_str(),
+                            name.as_str(),
+                            cx,
+                        )
                             .parity("attachment-file-name")
                             .text_size(px(16.))
                             .line_height(px(20.))

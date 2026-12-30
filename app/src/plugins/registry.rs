@@ -7183,6 +7183,29 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "LimitMiddleClickPaste",
+        name: "MiddleClickTweaks",
+        description: "Various middle click tweaks, such as with pasting and link opening.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/middleClickTweaks/index.ts",
+        authors: &["Etorix", "korzi"],
+        default_on: false,
+        settings: &[Setting {
+            key: "openScope",
+            label: "Open Scope",
+            description: "Prevent middle clicking on these content types from opening them.",
+            kind: Kind::Select {
+                options: &[
+                    ("Links", Lit::Str("links")),
+                    ("Media", Lit::Str("media")),
+                    ("Links & Media", Lit::Str("both")),
+                    ("None", Lit::Str("none")),
+                ],
+                default: 3,
+            },
+        }],
+    },
+    Def {
         id: "LoadingQuotes",
         name: "LoadingQuotes",
         description: "Replace Discords loading quotes",

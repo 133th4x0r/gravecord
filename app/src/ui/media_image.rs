@@ -1175,6 +1175,9 @@ impl Root {
                         }),
                     )
             })
+            .when(!hidden && attachment.is_image(), |this| {
+                self.middle_click_media(this, attachment.url.as_str(), cx)
+            })
             .children(wrapper.and_then(|wrapper| self.attachment_obscure_overlay(wrapper, cx)));
         if !hidden
             && attachment.is_image()

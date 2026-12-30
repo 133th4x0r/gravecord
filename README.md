@@ -255,12 +255,12 @@ authors and to everyone who contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 338 plugins are ported, and PasscodeLock is one of gravecord's own. 11 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 339 plugins are ported, and PasscodeLock is one of gravecord's own. 10 more are things gravecord already does without a plugin, and 1 is
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 338 ported plugins</b></summary>
+<summary><b>The 339 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -438,6 +438,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | MessageTags | Vencord | V, Luny | Saved text snippets you send with your own slash commands. |
 | MessageTranslate † | Equicord | creations | Automatically translates incoming messages to your language with caching and per-channel toggles. |
 | MicLoopbackTester | Equicord | Benjii | Adds a mic loopback toggle icon to the user area panel. |
+| MiddleClickTweaks | Equicord | Etorix, korzi | Keeps a middle click from opening links, pictures or both. |
 | MoreCommands † | Equicord | ArjixWasTaken, Amy, Samu, zyqunix, Shady Goat, thororen, Korbo, verticalsync., Amy, Samwich, Fafa, Jacob.Tm, voidbbg | Fifty extra slash commands: dice, coin flip, text transforms, random pictures and more. |
 | MoreQuickReactions | Vencord | V, Sqaaakoi, i am me | Shows more quick reactions in the hover bar and as a scrolling grid in the message menu. |
 | MoreStickers † | Equicord | Leko, Arjix | Imports LINE Sticker Store and custom URL sticker packs into a `Stickers+` expression picker tab. |

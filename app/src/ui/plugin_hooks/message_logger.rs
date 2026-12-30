@@ -1021,6 +1021,15 @@ impl Root {
                 }
                 let root = root.clone();
                 let hovering = root.clone();
+                let middle = root.clone();
+                let marks = links
+                    .iter()
+                    .enumerate()
+                    .map(|(piece, link)| {
+                        link.is_some() && covered.get(piece).copied().flatten().is_none()
+                    })
+                    .collect();
+                let anchors = links.clone();
                 let name = format!(
                     "ml-edited-{}-{}",
                     message.id,
@@ -1041,6 +1050,12 @@ impl Root {
                                 cx,
                             );
                         });
+                    })
+                    .on_link_aux_click(marks, move |piece, _, cx| {
+                        if let Some(Some((url, label))) = anchors.get(piece).cloned() {
+                            let _ = middle
+                                .update(cx, |this, cx| this.middle_follow_link(&url, &label, cx));
+                        }
                     })
                     .on_piece_click(move |piece, _, cx| {
                         if let Some(spoiler) = covered.get(piece).copied().flatten() {
